@@ -20,10 +20,14 @@ app.secret_key = os.environ.get('SECRET_KEY', 'seoul-station-super-secret-key-20
 
 DB_PATH = database.DB_PATH
 
+# Ensure database schema and seed data exist on WSGI / serverless startup (e.g. Vercel)
+database.ensure_db_ready()
+
 
 # --- Database Connection Helpers ---
 def get_db():
     if 'db' not in g:
+        database.ensure_db_ready()
         g.db = database.get_db()
     return g.db
 
@@ -38,12 +42,21 @@ def close_db(e=None):
 # --- Context Processor & Before Request ---
 @app.before_request
 def load_global_state():
-    if session.get('user_role') == 'admin':
+    if 'user_id' in session:
         db = get_db()
-        row = db.execute(
-            "SELECT COUNT(*) FROM notifications WHERE to_role = 'admin' AND is_read = 0"
+        user_exists = db.execute(
+            "SELECT id, is_active, role FROM users WHERE id = ?",
+            (session['user_id'],)
         ).fetchone()
-        session['unread_count'] = row[0] if row else 0
+        if not user_exists or user_exists['is_active'] != 1:
+            session.clear()
+            return redirect(url_for('login'))
+
+        if user_exists['role'] == 'admin':
+            row = db.execute(
+                "SELECT COUNT(*) FROM notifications WHERE to_role = 'admin' AND is_read = 0"
+            ).fetchone()
+            session['unread_count'] = row[0] if row else 0
 
 
 @app.context_processor
@@ -278,7 +291,7 @@ def admin_user_add():
         flash("A user with this email already exists.", "danger")
         return redirect(url_for('admin_users'))
 
-    pwd_hash = generate_password_hash(password)
+    pwd_hash = generate_password_hash(password, method='pbkdf2:sha256')
     db.execute(
         "INSERT INTO users (name, email, password_hash, role, is_active) VALUES (?, ?, ?, ?, 1)",
         (name, email, pwd_hash, role)
@@ -311,7 +324,7 @@ def admin_user_toggle(user_id):
 def admin_user_edit(user_id):
     new_password = request.form.get('new_password', '')
     if new_password:
-        pwd_hash = generate_password_hash(new_password)
+        pwd_hash = generate_password_hash(new_password, method='pbkdf2:sha256')
         db = get_db()
         db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (pwd_hash, user_id))
         db.commit()

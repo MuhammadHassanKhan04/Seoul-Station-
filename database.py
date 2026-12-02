@@ -5,17 +5,44 @@ Handles database initialization, seeding, and connection management.
 
 import sqlite3
 import os
+import tempfile
 from werkzeug.security import generate_password_hash
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'seoul_station.db')
+IS_VERCEL = bool(os.environ.get('VERCEL') or os.environ.get('VERCEL_ENV'))
+
+if IS_VERCEL:
+    DB_PATH = os.path.join(tempfile.gettempdir(), 'seoul_station.db')
+else:
+    DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'seoul_station.db')
 
 
 def get_db():
     """Returns a sqlite3 connection with Row factory."""
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
+
+
+def ensure_db_ready():
+    """Initializes schema and seeds data if database or users table is missing."""
+    needs_init = not os.path.exists(DB_PATH)
+    if not needs_init:
+        try:
+            conn = get_db()
+            row = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='users'"
+            ).fetchone()
+            conn.close()
+            if row is None:
+                needs_init = True
+        except sqlite3.Error:
+            needs_init = True
+
+    if needs_init:
+        init_db()
+        seed_data()
 
 
 def init_db():
@@ -146,7 +173,7 @@ def seed_data():
             (
                 'Admin',
                 'admin@seoulstation.com',
-                generate_password_hash('admin123'),
+                generate_password_hash('admin123', method='pbkdf2:sha256'),
                 'admin',
                 1,
             ),
