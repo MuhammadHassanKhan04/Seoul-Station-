@@ -1,0 +1,149 @@
+{% extends "base.html" %}
+
+{% block title %}History{% endblock %}
+
+{% block content %}
+<div class="mb-4">
+    <h1 class="page-title">Branch History</h1>
+    <p class="page-subtitle">Past daily inventories and delivery confirmations.</p>
+</div>
+
+<!-- Filters -->
+<div class="card mb-4">
+    <div class="card-body py-3">
+        <form method="GET" action="{{ url_for('user_history') }}" class="row g-3 align-items-end">
+            <div class="col-md-3">
+                <label class="form-label">From Date</label>
+                <input type="date" name="from_date" class="form-control form-control-sm" value="{{ from_date }}">
+            </div>
+            <div class="col-md-3">
+                <label class="form-label">To Date</label>
+                <input type="date" name="to_date" class="form-control form-control-sm" value="{{ to_date }}">
+            </div>
+            <div class="col-md-3">
+                <label class="form-label">Category</label>
+                <select name="category" class="form-select form-select-sm">
+                    <option value="">All categories</option>
+                    {% for c in categories %}
+                    <option value="{{ c.id }}" {% if selected_category|int == c.id %}selected{% endif %}>{{ c.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-3 d-flex gap-2">
+                <button type="submit" class="btn btn-primary btn-sm w-100">Apply Filter</button>
+                <a href="{{ url_for('user_history') }}" class="btn btn-outline-secondary btn-sm">Reset</a>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Tabs -->
+<ul class="nav nav-tabs mb-3" id="userHistoryTabs" role="tablist">
+    <li class="nav-item">
+        <button class="nav-link active" id="user-inv-tab" data-bs-toggle="tab" data-bs-target="#user-inv-pane" type="button">
+            Daily Inventory ({{ inventory_records|length }})
+        </button>
+    </li>
+    <li class="nav-item">
+        <button class="nav-link" id="user-transfers-tab" data-bs-toggle="tab" data-bs-target="#user-transfers-pane" type="button">
+            Delivery Receipts ({{ transfer_records|length }})
+        </button>
+    </li>
+</ul>
+
+<div class="tab-content" id="userHistoryTabContent">
+    <div class="tab-pane fade show active" id="user-inv-pane">
+        <div class="card">
+            <div class="card-body p-0">
+                <div class="table-responsive" style="max-height: 550px;">
+                    <table class="table table-hover mb-0">
+                        <thead>
+                            <tr>
+                                <th>Date</th>
+                                <th>Product</th>
+                                <th>Category</th>
+                                <th class="text-end">Opening</th>
+                                <th class="text-end">Day Recv</th>
+                                <th class="text-end">Sold</th>
+                                <th class="text-end">Night Recv</th>
+                                <th class="text-end">Closing</th>
+                                <th>Notes</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for inv in inventory_records %}
+                            <tr class="{% if inv.closing_stock <= 20 %}low-stock-row{% endif %}">
+                                <td class="tabular-nums fw-medium">{{ inv.date }}</td>
+                                <td class="fw-medium">{{ inv.product_name }}</td>
+                                <td><span class="pill pill-neutral">{{ inv.category_name }}</span></td>
+                                <td class="text-end tabular-nums">{{ inv.opening_stock }}</td>
+                                <td class="text-end tabular-nums">{{ inv.day_received }}</td>
+                                <td class="text-end tabular-nums text-danger">{{ inv.sold }}</td>
+                                <td class="text-end tabular-nums">{{ inv.night_received }}</td>
+                                <td class="text-end tabular-nums fw-bold">
+                                    {% if inv.closing_stock <= 20 %}
+                                    <span class="pill pill-danger">{{ inv.closing_stock }}</span>
+                                    {% else %}
+                                    {{ inv.closing_stock }}
+                                    {% endif %}
+                                </td>
+                                <td class="small text-muted">{{ inv.notes or '-' }}</td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="9" class="text-center py-4 text-muted">No inventory records found.</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="tab-pane fade" id="user-transfers-pane">
+        <div class="card">
+            <div class="card-body p-0">
+                <div class="table-responsive" style="max-height: 550px;">
+                    <table class="table table-hover mb-0">
+                        <thead>
+                            <tr>
+                                <th>Date</th>
+                                <th>Product</th>
+                                <th>Category</th>
+                                <th class="text-end">Qty</th>
+                                <th>Status</th>
+                                <th>Notes</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for t in transfer_records %}
+                            <tr>
+                                <td class="small text-muted tabular-nums">{{ t.received_at[:16] if t.received_at else t.created_at[:16] }}</td>
+                                <td class="fw-medium">{{ t.product_name }}</td>
+                                <td><span class="pill pill-neutral">{{ t.category_name }}</span></td>
+                                <td class="text-end fw-semibold tabular-nums">{{ t.quantity }}</td>
+                                <td>
+                                    {% if t.status == 'received' %}
+                                    <span class="pill pill-success">Received</span>
+                                    {% elif t.status == 'not_received' %}
+                                    <span class="pill pill-danger">Not Received</span>
+                                    {% else %}
+                                    <span class="pill pill-warning">Pending</span>
+                                    {% endif %}
+                                </td>
+                                <td class="small text-muted">{{ t.notes or '-' }}</td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="6" class="text-center py-4 text-muted">No delivery records found.</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

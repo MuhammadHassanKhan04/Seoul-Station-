@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+
+{% block title %}Receive Stock{% endblock %}
+
+{% block content %}
+<div class="mb-4">
+    <h1 class="page-title">Receive Deliveries</h1>
+    <p class="page-subtitle">Confirm incoming shipments from Main Warehouse or report missing items to Admin.</p>
+</div>
+
+<!-- Pending Deliveries -->
+<div class="card mb-4">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span>Pending Deliveries</span>
+        {% if pending_transfers %}
+        <span class="pill pill-blue">{{ pending_transfers|length }} awaiting confirmation</span>
+        {% else %}
+        <span class="pill pill-neutral">0 pending</span>
+        {% endif %}
+    </div>
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0">
+                <thead>
+                    <tr>
+                        <th>Date</th>
+                        <th>Product</th>
+                        <th>Category</th>
+                        <th>Units</th>
+                        <th>Route</th>
+                        <th>Notes</th>
+                        <th class="text-end">Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for t in pending_transfers %}
+                    <tr>
+                        <td class="small text-muted tabular-nums">{{ t.created_at[:16] }}</td>
+                        <td class="fw-medium">{{ t.product_name }}</td>
+                        <td><span class="pill pill-neutral">{{ t.category_name }}</span></td>
+                        <td class="fw-semibold tabular-nums">{{ t.quantity }}</td>
+                        <td class="small text-muted">
+                            {{ t.from_location.replace('_', ' ')|title }} &rarr; {{ t.to_location.replace('_', ' ')|title }}
+                        </td>
+                        <td class="small text-muted">{{ t.notes or '-' }}</td>
+                        <td class="text-end">
+                            <div class="d-inline-flex gap-1">
+                                <form method="POST" action="{{ url_for('receive_action', transfer_id=t.id) }}" onsubmit="return confirm('Confirm receipt of {{ t.quantity }} units of {{ t.product_name }}?');">
+                                    <input type="hidden" name="action" value="received">
+                                    <button type="submit" class="btn btn-sm btn-primary py-1 px-2">Received</button>
+                                </form>
+                                <button type="button" class="btn btn-sm btn-outline-danger py-1 px-2" data-bs-toggle="modal" data-bs-target="#notReceivedModal{{ t.id }}">
+                                    Not Received
+                                </button>
+                            </div>
+
+                            <div class="modal fade text-start" id="notReceivedModal{{ t.id }}" tabindex="-1">
+                                <div class="modal-dialog">
+                                    <div class="modal-content">
+                                        <form method="POST" action="{{ url_for('receive_action', transfer_id=t.id) }}">
+                                            <input type="hidden" name="action" value="not_received">
+                                            <div class="modal-header">
+                                                <h5 class="modal-title h6 fw-bold">Report Not Received &mdash; {{ t.product_name }}</h5>
+                                                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                                            </div>
+                                            <div class="modal-body">
+                                                <p class="small text-muted mb-3">
+                                                    Reporting <strong>{{ t.quantity }} units</strong> as not received will notify the Admin immediately.
+                                                </p>
+                                                <div class="mb-2">
+                                                    <label class="form-label">Message for Admin</label>
+                                                    <textarea name="notes" class="form-control" rows="3" placeholder="Explain what happened (e.g. item missing from delivery, damaged box)..." required></textarea>
+                                                </div>
+                                            </div>
+                                            <div class="modal-footer">
+                                                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                                                <button type="submit" class="btn btn-danger">Send Report</button>
+                                            </div>
+                                        </form>
+                                    </div>
+                                </div>
+                            </div>
+                        </td>
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="7" class="text-center py-4 text-muted">No pending deliveries from Main Warehouse.</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<!-- Past Deliveries -->
+<div class="card">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span>Past Deliveries</span>
+        <span class="pill pill-neutral">{{ past_transfers|length }} records</span>
+    </div>
+    <div class="card-body p-0">
+        <div class="table-responsive" style="max-height: 400px;">
+            <table class="table table-hover mb-0">
+                <thead>
+                    <tr>
+                        <th>Date</th>
+                        <th>Product</th>
+                        <th>Category</th>
+                        <th class="text-end">Units</th>
+                        <th>Status</th>
+                        <th>Notes</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for p in past_transfers %}
+                    <tr>
+                        <td class="small text-muted tabular-nums">{{ p.received_at[:16] if p.received_at else p.created_at[:16] }}</td>
+                        <td class="fw-medium">{{ p.product_name }}</td>
+                        <td><span class="pill pill-neutral">{{ p.category_name }}</span></td>
+                        <td class="text-end fw-semibold tabular-nums">{{ p.quantity }}</td>
+                        <td>
+                            {% if p.status == 'received' %}
+                            <span class="pill pill-success">Received</span>
+                            {% elif p.status == 'not_received' %}
+                            <span class="pill pill-danger">Not Received</span>
+                            {% endif %}
+                        </td>
+                        <td class="small text-muted">{{ p.notes or '-' }}</td>
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="6" class="text-center py-4 text-muted">No past deliveries recorded.</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}

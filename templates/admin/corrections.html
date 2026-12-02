@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+
+{% block title %}Corrections{% endblock %}
+
+{% block content %}
+<div class="mb-4">
+    <h1 class="page-title">Stock Corrections</h1>
+    <p class="page-subtitle">Adjust stock quantities when physical counts differ from system records.</p>
+</div>
+
+<div class="row g-4">
+    <div class="col-lg-4">
+        <div class="card">
+            <div class="card-header">New Adjustment</div>
+            <div class="card-body">
+                <form method="POST" action="{{ url_for('admin_corrections') }}">
+                    <div class="mb-3">
+                        <label class="form-label">Location</label>
+                        <select name="location" id="corr-location-select" class="form-select" required>
+                            <option value="branch_warehouse" selected>Branch Warehouse</option>
+                            <option value="floor">Shop Floor</option>
+                        </select>
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label">Category Filter</label>
+                        <select id="corr-category-filter" class="form-select" onchange="filterCorrectionProducts(this.value)">
+                            <option value="">All categories</option>
+                            {% for c in categories %}
+                            <option value="{{ c.id }}">{{ c.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label">Product</label>
+                        <select name="product_id" id="corr-product-select" class="form-select" required>
+                            <option value="" disabled selected>Select product</option>
+                            {% for p in products %}
+                            <option value="{{ p.id }}"
+                                    data-category-id="{{ p.category_id }}"
+                                    data-stock-main="{{ p.main_stock }}"
+                                    data-stock-branch="{{ p.branch_stock }}"
+                                    data-stock-floor="{{ p.floor_stock }}">
+                                {{ p.name }} ({{ p.category_name }})
+                            </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+
+                    <div class="row g-2 mb-3">
+                        <div class="col-6">
+                            <label class="form-label">Current Qty</label>
+                            <input type="number" id="corr-current-qty" class="form-control tabular-nums" readonly value="0">
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label">Actual Qty</label>
+                            <input type="number" name="new_quantity" class="form-control tabular-nums" placeholder="e.g. 45" min="0" required>
+                        </div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label">Reason</label>
+                        <textarea name="reason" class="form-control" rows="3" placeholder="Explain discrepancy (e.g. damaged item, recount)..." required></textarea>
+                    </div>
+
+                    <button type="submit" class="btn btn-primary w-100">Apply Correction</button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-8">
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span>Correction Log</span>
+                <span class="pill pill-neutral">{{ corrections|length }} entries</span>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive" style="max-height: 520px;">
+                    <table class="table table-hover mb-0">
+                        <thead>
+                            <tr>
+                                <th>Date</th>
+                                <th>Product</th>
+                                <th>Location</th>
+                                <th>Change</th>
+                                <th>Diff</th>
+                                <th>Reason</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for c in corrections %}
+                            <tr>
+                                <td class="small text-muted tabular-nums">{{ c.created_at[:16] }}</td>
+                                <td>
+                                    <div class="fw-medium">{{ c.product_name }}</div>
+                                    <div class="small text-muted">{{ c.category_name }}</div>
+                                </td>
+                                <td class="small text-muted">{{ c.location.replace('_', ' ')|title }}</td>
+                                <td class="tabular-nums small">
+                                    <span class="text-muted">{{ c.old_quantity }}</span> &rarr;
+                                    <span class="fw-semibold">{{ c.new_quantity }}</span>
+                                </td>
+                                <td class="tabular-nums">
+                                    {% set diff = c.new_quantity - c.old_quantity %}
+                                    {% if diff > 0 %}
+                                    <span class="pill pill-success">+{{ diff }}</span>
+                                    {% elif diff < 0 %}
+                                    <span class="pill pill-danger">{{ diff }}</span>
+                                    {% else %}
+                                    <span class="pill pill-neutral">0</span>
+                                    {% endif %}
+                                </td>
+                                <td class="small">
+                                    <div>{{ c.reason }}</div>
+                                    <div class="text-muted">{{ c.creator_name }}</div>
+                                </td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="6" class="text-center py-4 text-muted">No corrections recorded yet.</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    function filterCorrectionProducts(catId) {
+        const select = document.getElementById('corr-product-select');
+        Array.from(select.options).forEach(opt => {
+            if (!opt.value) return;
+            opt.style.display = (!catId || opt.dataset.categoryId === catId) ? '' : 'none';
+        });
+        select.value = '';
+        document.getElementById('corr-current-qty').value = 0;
+    }
+</script>
+{% endblock %}

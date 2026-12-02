@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+
+{% block title %}Alerts{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="page-title">Alerts &amp; Receipt Notifications</h1>
+        <p class="page-subtitle">Delivery confirmations and missing stock reports from branch staff.</p>
+    </div>
+    {% if unread_count > 0 %}
+    <form method="POST" action="{{ url_for('admin_notifications_read_all') }}">
+        <button type="submit" class="btn btn-outline-secondary">Mark all read</button>
+    </form>
+    {% endif %}
+</div>
+
+<div class="card">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span>Activity Feed</span>
+        {% if unread_count > 0 %}
+        <span class="pill pill-blue">{{ unread_count }} unread</span>
+        {% else %}
+        <span class="pill pill-neutral">All read</span>
+        {% endif %}
+    </div>
+    <div class="card-body p-0">
+        <div class="list-group list-group-flush">
+            {% for n in notifications %}
+            <div class="list-group-item p-3 {% if not n.is_read %}bg-light{% endif %}" style="{% if not n.is_read %}border-left: 3px solid var(--ss-blue);{% endif %}">
+                <div class="d-flex justify-content-between align-items-start gap-3">
+                    <div>
+                        <div class="d-flex align-items-center gap-2 mb-1">
+                            {% if 'NOT received' in n.message or 'Missing' in n.message %}
+                            <span class="pill pill-danger">Missing / Issue</span>
+                            {% else %}
+                            <span class="pill pill-success">Confirmed</span>
+                            {% endif %}
+                            <span class="fw-semibold text-dark">{{ n.message }}</span>
+                        </div>
+                        <div class="small text-muted">
+                            From {{ n.sender_name }}
+                            {% if n.transfer_id %}
+                            &middot; Transfer #{{ n.transfer_id }} ({{ n.product_name }} &times; {{ n.quantity }})
+                            {% endif %}
+                            &middot; <span class="tabular-nums">{{ n.created_at[:16] }}</span>
+                        </div>
+                    </div>
+                    <div>
+                        {% if not n.is_read %}
+                        <form method="POST" action="{{ url_for('admin_notification_read', notif_id=n.id) }}">
+                            <button type="submit" class="btn btn-sm btn-outline-secondary py-1 px-2">Mark read</button>
+                        </form>
+                        {% else %}
+                        <span class="small text-muted">Read</span>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+            {% else %}
+            <div class="text-center py-5 text-muted">No notifications yet.</div>
+            {% endfor %}
+        </div>
+    </div>
+</div>
+{% endblock %}

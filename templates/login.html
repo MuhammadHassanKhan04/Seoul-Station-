@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+
+{% block title %}Login{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-center align-items-center" style="min-height: 78vh;">
+    <div style="width: 100%; max-width: 390px;">
+        <div class="card p-4 p-sm-5">
+            <div class="mb-4">
+                <div class="d-inline-flex align-items-center mb-3">
+                    <span class="brand-mark" style="width: 34px; height: 34px; font-size: 0.85rem;">SS</span>
+                    <span class="fw-bold fs-5 text-dark">Seoul Station</span>
+                </div>
+                <h1 class="h5 fw-bold mb-1 text-dark">Sign in</h1>
+                <p class="small text-muted mb-0">Enter your credentials to access inventory.</p>
+            </div>
+
+            <form method="POST" action="{{ url_for('login') }}">
+                <div class="mb-3">
+                    <label for="email" class="form-label">Email</label>
+                    <input type="email" class="form-control" id="email" name="email"
+                           placeholder="name@seoulstation.com" required autofocus>
+                </div>
+                <div class="mb-4">
+                    <label for="password" class="form-label">Password</label>
+                    <div class="input-group">
+                        <input type="password" class="form-control" id="password" name="password"
+                               placeholder="••••••••" required>
+                        <button class="btn btn-outline-secondary" type="button" id="togglePassword" title="Show password">
+                            <i class="fas fa-eye small"></i>
+                        </button>
+                    </div>
+                </div>
+                <button type="submit" class="btn btn-dark w-100 py-2">Sign in</button>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    document.getElementById('togglePassword').addEventListener('click', function() {
+        const pwd = document.getElementById('password');
+        const icon = this.querySelector('i');
+        if (pwd.type === 'password') {
+            pwd.type = 'text';
+            icon.classList.replace('fa-eye', 'fa-eye-slash');
+        } else {
+            pwd.type = 'password';
+            icon.classList.replace('fa-eye-slash', 'fa-eye');
+        }
+    });
+</script>
+{% endblock %}

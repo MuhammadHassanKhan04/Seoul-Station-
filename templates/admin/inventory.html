@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+
+{% block title %}Daily Inventory{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="page-title">Daily &amp; Night Inventory</h1>
+        <p class="page-subtitle">Closing = Opening + Day Received &minus; Sold + Night Received. Closing stock carries over to tomorrow.</p>
+    </div>
+    <div class="d-flex gap-2 align-items-center">
+        <form method="GET" action="{{ url_for('admin_inventory') }}">
+            <input type="date" name="date" class="form-control form-control-sm" value="{{ selected_date }}" onchange="this.form.submit()">
+        </form>
+        <button type="button" class="btn btn-primary" onclick="saveDailyInventory('daily-inv-form')">Save Inventory</button>
+    </div>
+</div>
+
+<!-- Filters -->
+<div class="card mb-3">
+    <div class="card-body py-2 px-3">
+        <div class="row align-items-center g-2">
+            <div class="col-md-8">
+                <ul class="nav filter-pills mb-0">
+                    <li class="nav-item">
+                        <a class="nav-link active" href="#" data-filter="all">All ({{ products|length }})</a>
+                    </li>
+                    {% for c in categories %}
+                    <li class="nav-item">
+                        <a class="nav-link" href="#" data-filter="{{ c.id }}">{{ c.name }}</a>
+                    </li>
+                    {% endfor %}
+                </ul>
+            </div>
+            <div class="col-md-4">
+                <input type="text" id="table-search-input" class="form-control form-control-sm" placeholder="Filter by product name...">
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Inventory Sheet -->
+<form id="daily-inv-form" method="POST" action="{{ url_for('admin_inventory_save') }}">
+    <input type="hidden" name="date" value="{{ selected_date }}">
+    <input type="hidden" name="inventory_json" value="">
+
+    <div class="card">
+        <div class="card-header d-flex justify-content-between align-items-center">
+            <span>Sheet &mdash; {{ selected_date }}</span>
+            <span class="small text-muted fw-normal">Red rows indicate closing stock &le; 20</span>
+        </div>
+        <div class="card-body p-0">
+            <div class="table-responsive" style="max-height: 62vh;">
+                <table class="table table-hover align-middle mb-0" id="searchable-table">
+                    <thead>
+                        <tr>
+                            <th>#</th>
+                            <th>Product</th>
+                            <th>Category</th>
+                            <th class="text-center">Opening</th>
+                            <th class="text-center">Day Recv</th>
+                            <th class="text-center">Sold</th>
+                            <th class="text-center">Night Recv</th>
+                            <th class="text-center">Closing</th>
+                            <th>Notes</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for item in inventory_data %}
+                        <tr class="inventory-row filterable-item"
+                            data-product-id="{{ item.product_id }}"
+                            data-category="{{ item.category_id }}"
+                            data-threshold="{{ item.low_stock_threshold }}">
+                            <td class="text-muted tabular-nums">{{ loop.index }}</td>
+                            <td class="fw-medium">{{ item.product_name }}</td>
+                            <td><span class="pill pill-neutral">{{ item.category_name }}</span></td>
+                            <td class="text-center">
+                                <input type="number" class="form-control form-control-sm inv-input inv-opening mx-auto"
+                                       value="{{ item.opening_stock }}" readonly>
+                            </td>
+                            <td class="text-center">
+                                <input type="number" class="form-control form-control-sm inv-input inv-day-received mx-auto"
+                                       value="{{ item.day_received }}" min="0">
+                            </td>
+                            <td class="text-center">
+                                <input type="number" class="form-control form-control-sm inv-input inv-sold mx-auto text-danger"
+                                       value="{{ item.sold }}" min="0">
+                            </td>
+                            <td class="text-center">
+                                <input type="number" class="form-control form-control-sm inv-input inv-night-received mx-auto"
+                                       value="{{ item.night_received }}" min="0">
+                            </td>
+                            <td class="text-center">
+                                <input type="number" class="form-control form-control-sm inv-input inv-closing mx-auto"
+                                       value="{{ item.closing_stock }}" readonly>
+                            </td>
+                            <td>
+                                <input type="text" class="form-control form-control-sm inv-notes"
+                                       value="{{ item.notes or '' }}" placeholder="Optional note">
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        <div class="card-footer bg-white border-top d-flex justify-content-end py-3">
+            <button type="button" class="btn btn-primary px-4" onclick="saveDailyInventory('daily-inv-form')">Save Inventory</button>
+        </div>
+    </div>
+</form>
+{% endblock %}

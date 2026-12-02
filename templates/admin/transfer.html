@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+
+{% block title %}Transfers{% endblock %}
+
+{% block content %}
+<div class="mb-4">
+    <h1 class="page-title">Stock Transfers</h1>
+    <p class="page-subtitle">Dispatch individual units from Main Warehouse to Branch Warehouse, or move stock to Floor.</p>
+</div>
+
+<div class="row g-4">
+    <!-- Dispatch Form -->
+    <div class="col-lg-4">
+        <div class="card">
+            <div class="card-header">Dispatch Stock</div>
+            <div class="card-body">
+                <form method="POST" action="{{ url_for('admin_transfer') }}">
+                    <div class="row g-2 mb-3">
+                        <div class="col-6">
+                            <label class="form-label">From</label>
+                            <select name="from_location" id="from-location-select" class="form-select" required>
+                                <option value="main_warehouse" selected>Main Warehouse</option>
+                                <option value="branch_warehouse">Branch Warehouse</option>
+                            </select>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label">To</label>
+                            <select name="to_location" id="to-location-select" class="form-select" required>
+                                <option value="branch_warehouse" selected>Branch Warehouse</option>
+                                <option value="floor">Floor</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label">Category Filter</label>
+                        <select id="transfer-category-filter" class="form-select">
+                            <option value="">All categories</option>
+                            {% for c in categories %}
+                            <option value="{{ c.id }}">{{ c.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+
+                    <div class="mb-3">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <label class="form-label mb-0">Product</label>
+                            <span id="available-stock-badge" class="pill pill-blue d-none">Unlimited</span>
+                        </div>
+                        <select name="product_id" id="transfer-product-select" class="form-select" required>
+                            <option value="" disabled selected>Select product</option>
+                            {% for p in products %}
+                            <option value="{{ p.id }}"
+                                    data-category-id="{{ p.category_id }}"
+                                    data-stock-main="{{ p.main_stock }}"
+                                    data-stock-branch="{{ p.branch_stock }}"
+                                    data-stock-floor="{{ p.floor_stock }}"
+                                    {% if request.args.get('product_id')|int == p.id %}selected{% endif %}>
+                                {{ p.name }} ({{ p.category_name }})
+                            </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label">Quantity (Units)</label>
+                        <input type="number" name="quantity" id="transfer-quantity" class="form-control" placeholder="e.g. 50" min="1" required>
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label">Notes (Optional)</label>
+                        <input type="text" name="notes" class="form-control" placeholder="e.g. Morning restock">
+                    </div>
+
+                    <button type="submit" class="btn btn-primary w-100">Dispatch Stock</button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Transfers Table -->
+    <div class="col-lg-8">
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span>Recent Dispatches</span>
+                <span class="pill pill-neutral">{{ transfers|length }} entries</span>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive" style="max-height: 540px;">
+                    <table class="table table-hover mb-0">
+                        <thead>
+                            <tr>
+                                <th>Date</th>
+                                <th>Product</th>
+                                <th>Route</th>
+                                <th>Units</th>
+                                <th>Status</th>
+                                <th>Feedback</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for t in transfers %}
+                            <tr>
+                                <td class="small text-muted tabular-nums">
+                                    <div>{{ t.created_at[:16] }}</div>
+                                    <div>{{ t.creator_name }}</div>
+                                </td>
+                                <td>
+                                    <div class="fw-medium">{{ t.product_name }}</div>
+                                    <div class="small text-muted">{{ t.category_name }}</div>
+                                </td>
+                                <td class="small text-muted">
+                                    {{ t.from_location.replace('_', ' ')|title }} &rarr; {{ t.to_location.replace('_', ' ')|title }}
+                                </td>
+                                <td class="fw-semibold tabular-nums">{{ t.quantity }}</td>
+                                <td>
+                                    {% if t.status == 'pending' %}
+                                    <span class="pill pill-warning">Pending</span>
+                                    {% elif t.status == 'received' %}
+                                    <span class="pill pill-success">Received</span>
+                                    <div class="small text-muted mt-1">{{ t.receiver_name or '' }}</div>
+                                    {% elif t.status == 'not_received' %}
+                                    <span class="pill pill-danger">Not Received</span>
+                                    {% endif %}
+                                </td>
+                                <td class="small">
+                                    {% if t.status == 'not_received' %}
+                                    <span class="text-danger fw-medium">{{ t.notes or 'Missing' }}</span>
+                                    {% else %}
+                                    <span class="text-muted">{{ t.notes or '-' }}</span>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="6" class="text-center py-4 text-muted">No transfers recorded yet.</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

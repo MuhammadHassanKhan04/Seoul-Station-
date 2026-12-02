@@ -1,0 +1,421 @@
+/* Seoul Station Stock Management - Clean Light Theme (Black, White, Blue) */
+
+:root {
+    --ss-bg: #F8FAFC;
+    --ss-surface: #FFFFFF;
+    --ss-black: #0F172A;
+    --ss-black-hover: #1E293B;
+    --ss-blue: #2563EB;
+    --ss-blue-hover: #1D4ED8;
+    --ss-blue-soft: #EFF6FF;
+    --ss-blue-border: #BFDBFE;
+    --ss-border: #E2E8F0;
+    --ss-muted: #64748B;
+    --ss-text: #0F172A;
+    --ss-danger: #DC2626;
+    --ss-danger-soft: #FEF2F2;
+    --ss-success: #059669;
+    --ss-success-soft: #ECFDF5;
+    --ss-warning: #D97706;
+    --ss-warning-soft: #FFFBEB;
+}
+
+body {
+    background-color: var(--ss-bg);
+    color: var(--ss-text);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 0.925rem;
+    line-height: 1.5;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    -webkit-font-smoothing: antialiased;
+}
+
+main {
+    flex: 1;
+}
+
+.tabular-nums {
+    font-variant-numeric: tabular-nums;
+}
+
+/* Navbar */
+.navbar-ss {
+    background-color: var(--ss-surface);
+    border-bottom: 1px solid var(--ss-border);
+    padding-top: 0.6rem;
+    padding-bottom: 0.6rem;
+}
+
+.brand-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    background-color: var(--ss-black);
+    color: #FFFFFF;
+    border-radius: 6px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    margin-right: 0.55rem;
+}
+
+.navbar-ss .navbar-brand {
+    color: var(--ss-black);
+    font-weight: 700;
+    font-size: 1.05rem;
+    letter-spacing: -0.01em;
+    display: inline-flex;
+    align-items: center;
+}
+
+.navbar-ss .nav-link {
+    color: var(--ss-muted);
+    font-weight: 500;
+    font-size: 0.875rem;
+    padding: 0.45rem 0.75rem;
+    border-radius: 6px;
+    transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.navbar-ss .nav-link:hover {
+    color: var(--ss-black);
+    background-color: #F1F5F9;
+}
+
+.navbar-ss .nav-link.active {
+    color: var(--ss-blue);
+    background-color: var(--ss-blue-soft);
+    font-weight: 600;
+}
+
+/* Page Header */
+.page-title {
+    font-size: 1.375rem;
+    font-weight: 700;
+    color: var(--ss-black);
+    letter-spacing: -0.02em;
+    margin-bottom: 0.2rem;
+}
+
+.page-subtitle {
+    font-size: 0.875rem;
+    color: var(--ss-muted);
+    margin-bottom: 0;
+}
+
+/* Cards */
+.card {
+    background-color: var(--ss-surface);
+    border: 1px solid var(--ss-border);
+    border-radius: 10px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.card-header {
+    background-color: var(--ss-surface);
+    border-bottom: 1px solid var(--ss-border);
+    padding: 0.9rem 1.25rem;
+    font-weight: 600;
+    font-size: 0.925rem;
+    color: var(--ss-black);
+}
+
+/* KPI Stat Cards */
+.kpi-card {
+    padding: 1.15rem 1.25rem;
+}
+
+.kpi-label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--ss-muted);
+    margin-bottom: 0.35rem;
+}
+
+.kpi-value {
+    font-size: 1.75rem;
+    font-weight: 700;
+    color: var(--ss-black);
+    line-height: 1.15;
+    font-variant-numeric: tabular-nums;
+}
+
+.kpi-meta {
+    font-size: 0.78rem;
+    color: var(--ss-muted);
+    margin-top: 0.35rem;
+}
+
+/* Buttons */
+.btn-primary {
+    background-color: var(--ss-blue);
+    border-color: var(--ss-blue);
+    color: #FFFFFF;
+    font-weight: 500;
+    font-size: 0.875rem;
+    border-radius: 7px;
+    padding: 0.45rem 0.95rem;
+}
+
+.btn-primary:hover, .btn-primary:focus {
+    background-color: var(--ss-blue-hover);
+    border-color: var(--ss-blue-hover);
+    color: #FFFFFF;
+}
+
+.btn-dark {
+    background-color: var(--ss-black);
+    border-color: var(--ss-black);
+    color: #FFFFFF;
+    font-weight: 500;
+    font-size: 0.875rem;
+    border-radius: 7px;
+    padding: 0.45rem 0.95rem;
+}
+
+.btn-dark:hover {
+    background-color: var(--ss-black-hover);
+    border-color: var(--ss-black-hover);
+}
+
+.btn-outline-secondary {
+    color: var(--ss-black);
+    border-color: var(--ss-border);
+    background-color: #FFFFFF;
+    font-weight: 500;
+    font-size: 0.875rem;
+    border-radius: 7px;
+}
+
+.btn-outline-secondary:hover {
+    background-color: #F1F5F9;
+    border-color: #CBD5E1;
+    color: var(--ss-black);
+}
+
+/* Soft Pills / Badges */
+.pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.22rem 0.6rem;
+    border-radius: 9999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.2;
+}
+
+.pill-blue {
+    background-color: var(--ss-blue-soft);
+    color: var(--ss-blue);
+}
+
+.pill-dark {
+    background-color: #0F172A;
+    color: #FFFFFF;
+}
+
+.pill-neutral {
+    background-color: #F1F5F9;
+    color: #334155;
+}
+
+.pill-danger {
+    background-color: var(--ss-danger-soft);
+    color: var(--ss-danger);
+}
+
+.pill-success {
+    background-color: var(--ss-success-soft);
+    color: var(--ss-success);
+}
+
+.pill-warning {
+    background-color: var(--ss-warning-soft);
+    color: var(--ss-warning);
+}
+
+/* Tables */
+.table {
+    color: var(--ss-text);
+    margin-bottom: 0;
+    font-size: 0.875rem;
+}
+
+.table thead th {
+    background-color: #F8FAFC;
+    color: #475569;
+    border-bottom: 1px solid var(--ss-border);
+    border-top: none;
+    font-size: 0.74rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 0.7rem 1rem;
+    white-space: nowrap;
+}
+
+.table td {
+    padding: 0.72rem 1rem;
+    vertical-align: middle;
+    border-color: #F1F5F9;
+}
+
+.table-hover tbody tr:hover {
+    background-color: #F8FAFC;
+}
+
+.low-stock-row {
+    background-color: #FEF2F2 !important;
+}
+
+.low-stock-row:hover {
+    background-color: #FEE2E2 !important;
+}
+
+/* Forms */
+.form-label {
+    font-size: 0.825rem;
+    font-weight: 600;
+    color: #334155;
+    margin-bottom: 0.35rem;
+}
+
+.form-control, .form-select {
+    background-color: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    color: var(--ss-black);
+    border-radius: 7px;
+    font-size: 0.875rem;
+}
+
+.form-control:focus, .form-select:focus {
+    background-color: #FFFFFF;
+    border-color: var(--ss-blue);
+    color: var(--ss-black);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.form-control[readonly] {
+    background-color: #F8FAFC;
+    color: #475569;
+}
+
+/* Inventory Inputs */
+.inv-input {
+    width: 82px;
+    text-align: center;
+    font-weight: 600;
+    padding: 0.3rem 0.4rem;
+    border-radius: 6px;
+    font-variant-numeric: tabular-nums;
+}
+
+.inv-closing {
+    color: var(--ss-blue) !important;
+    font-weight: 700;
+}
+
+/* Filter Pills */
+.filter-pills .nav-link {
+    color: #475569;
+    background-color: #FFFFFF;
+    border: 1px solid var(--ss-border);
+    margin-right: 0.4rem;
+    margin-bottom: 0.35rem;
+    border-radius: 7px;
+    padding: 0.35rem 0.85rem;
+    font-size: 0.825rem;
+    font-weight: 500;
+}
+
+.filter-pills .nav-link:hover {
+    background-color: #F1F5F9;
+    color: var(--ss-black);
+}
+
+.filter-pills .nav-link.active {
+    background-color: var(--ss-black);
+    border-color: var(--ss-black);
+    color: #FFFFFF;
+}
+
+/* Notification Banner (Staff incoming stock) */
+.notify-banner {
+    background-color: var(--ss-blue-soft);
+    border: 1px solid var(--ss-blue-border);
+    border-left: 4px solid var(--ss-blue);
+    border-radius: 10px;
+    padding: 1rem 1.25rem;
+    margin-bottom: 1.5rem;
+}
+
+/* Nav Tabs (History) */
+.nav-tabs {
+    border-bottom: 1px solid var(--ss-border);
+}
+
+.nav-tabs .nav-link {
+    color: var(--ss-muted);
+    font-weight: 500;
+    font-size: 0.875rem;
+    border: none;
+    border-bottom: 2px solid transparent;
+    padding: 0.65rem 1rem;
+    background: transparent;
+}
+
+.nav-tabs .nav-link:hover {
+    color: var(--ss-black);
+    border-color: transparent;
+}
+
+.nav-tabs .nav-link.active {
+    color: var(--ss-blue);
+    border-bottom: 2px solid var(--ss-blue);
+    background: transparent;
+    font-weight: 600;
+}
+
+/* Notification Badge */
+.nav-notif-dot {
+    font-size: 0.68rem;
+    padding: 0.15rem 0.42rem;
+    border-radius: 9999px;
+    background-color: var(--ss-blue);
+    color: #FFFFFF;
+    margin-left: 0.25rem;
+    vertical-align: middle;
+}
+
+/* Footer */
+footer {
+    background-color: var(--ss-surface);
+    border-top: 1px solid var(--ss-border);
+    color: var(--ss-muted);
+    font-size: 0.8rem;
+}
+
+/* Scrollbars */
+::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+}
+
+::-webkit-scrollbar-track {
+    background: #F1F5F9;
+}
+
+::-webkit-scrollbar-thumb {
+    background: #CBD5E1;
+    border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: #94A3B8;
+}

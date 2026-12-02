@@ -1,0 +1,231 @@
+{% extends "base.html" %}
+
+{% block title %}Admin Overview{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="page-title">Admin Overview</h1>
+        <p class="page-subtitle">Branch stock levels, category summaries, and dispatch activity.</p>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{{ url_for('admin_transfer') }}" class="btn btn-outline-secondary">New Transfer</a>
+        <a href="{{ url_for('admin_inventory') }}" class="btn btn-primary">Daily Inventory</a>
+    </div>
+</div>
+
+<!-- KPI Row -->
+<div class="row g-3 mb-4">
+    <div class="col-6 col-lg-3">
+        <div class="card kpi-card">
+            <div class="kpi-label">Active Products</div>
+            <div class="kpi-value">{{ total_products }}</div>
+            <div class="kpi-meta">4 categories</div>
+        </div>
+    </div>
+    <div class="col-6 col-lg-3">
+        <div class="card kpi-card">
+            <div class="kpi-label">Low Stock</div>
+            <div class="kpi-value {% if low_stock_items %}text-danger{% endif %}">{{ low_stock_items|length }}</div>
+            <div class="kpi-meta">&le; 20 units at branch</div>
+        </div>
+    </div>
+    <div class="col-6 col-lg-3">
+        <div class="card kpi-card">
+            <div class="kpi-label">Pending Receipts</div>
+            <div class="kpi-value" style="color: var(--ss-blue);">{{ pending_transfers_count }}</div>
+            <div class="kpi-meta">Awaiting staff confirmation</div>
+        </div>
+    </div>
+    <div class="col-6 col-lg-3">
+        <div class="card kpi-card">
+            <div class="kpi-label">Branch & Floor Units</div>
+            <div class="kpi-value">{{ total_units }}</div>
+            <div class="kpi-meta">Main warehouse unlimited</div>
+        </div>
+    </div>
+</div>
+
+<!-- Category Breakdown Strip -->
+<div class="row g-3 mb-4">
+    {% for cat in category_stats %}
+    <div class="col-6 col-lg-3">
+        <div class="card p-3 h-100">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <span class="fw-semibold text-dark">{{ cat.name }}</span>
+                <span class="pill pill-neutral">{{ cat.product_count }} items</span>
+            </div>
+            <div class="d-flex justify-content-between small text-muted mb-1">
+                <span>Branch Warehouse</span>
+                <span class="fw-semibold text-dark tabular-nums">{{ cat.branch_stock }}</span>
+            </div>
+            <div class="d-flex justify-content-between small text-muted">
+                <span>Shop Floor</span>
+                <span class="fw-semibold text-dark tabular-nums">{{ cat.floor_stock }}</span>
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+
+<div class="row g-4 mb-4">
+    <!-- Stock Chart -->
+    <div class="col-lg-7">
+        <div class="card h-100">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span>Stock by Category</span>
+                <span class="small text-muted fw-normal">Branch vs Floor</span>
+            </div>
+            <div class="card-body">
+                <div style="height: 250px;">
+                    <canvas id="categoryStockChart"></canvas>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Low Stock Alert Table -->
+    <div class="col-lg-5">
+        <div class="card h-100">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span>Low Stock (&le; 20 units)</span>
+                {% if low_stock_items %}
+                <span class="pill pill-danger">{{ low_stock_items|length }} items</span>
+                {% else %}
+                <span class="pill pill-success">All stocked</span>
+                {% endif %}
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive" style="max-height: 280px;">
+                    <table class="table table-hover mb-0">
+                        <thead>
+                            <tr>
+                                <th>Product</th>
+                                <th>Branch</th>
+                                <th class="text-end">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for item in low_stock_items %}
+                            <tr>
+                                <td>
+                                    <div class="fw-medium">{{ item.name }}</div>
+                                    <div class="small text-muted">{{ item.category_name }}</div>
+                                </td>
+                                <td class="tabular-nums">
+                                    <span class="pill pill-danger">{{ item.branch_stock }}</span>
+                                </td>
+                                <td class="text-end">
+                                    <a href="{{ url_for('admin_transfer') }}?product_id={{ item.id }}" class="btn btn-sm btn-outline-secondary py-1 px-2">Restock</a>
+                                </td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="3" class="text-center py-4 text-muted">No low stock items.</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Recent Transfers -->
+<div class="card">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span>Recent Stock Transfers</span>
+        <a href="{{ url_for('admin_history') }}" class="small text-decoration-none fw-medium" style="color: var(--ss-blue);">View all</a>
+    </div>
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table table-hover mb-0">
+                <thead>
+                    <tr>
+                        <th>Time</th>
+                        <th>Product</th>
+                        <th>Category</th>
+                        <th>Route</th>
+                        <th>Qty</th>
+                        <th>Status</th>
+                        <th>Notes</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for t in recent_transfers %}
+                    <tr>
+                        <td class="text-muted small tabular-nums">{{ t.created_at[:16] }}</td>
+                        <td class="fw-medium">{{ t.product_name }}</td>
+                        <td><span class="pill pill-neutral">{{ t.category_name }}</span></td>
+                        <td class="small text-muted">
+                            {{ t.from_location.replace('_', ' ')|title }} &rarr; {{ t.to_location.replace('_', ' ')|title }}
+                        </td>
+                        <td class="fw-semibold tabular-nums">{{ t.quantity }}</td>
+                        <td>
+                            {% if t.status == 'pending' %}
+                            <span class="pill pill-warning">Pending</span>
+                            {% elif t.status == 'received' %}
+                            <span class="pill pill-success">Received</span>
+                            {% elif t.status == 'not_received' %}
+                            <span class="pill pill-danger">Not Received</span>
+                            {% endif %}
+                        </td>
+                        <td class="small text-muted">{{ t.notes or '-' }}</td>
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="7" class="text-center py-4 text-muted">No transfers recorded yet.</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    const catLabels = {{ chart_labels|tojson }};
+    const branchData = {{ chart_branch|tojson }};
+    const floorData = {{ chart_floor|tojson }};
+
+    const ctxBar = document.getElementById('categoryStockChart').getContext('2d');
+    new Chart(ctxBar, {
+        type: 'bar',
+        data: {
+            labels: catLabels,
+            datasets: [
+                {
+                    label: 'Branch Warehouse',
+                    data: branchData,
+                    backgroundColor: '#2563EB',
+                    borderRadius: 4
+                },
+                {
+                    label: 'Shop Floor',
+                    data: floorData,
+                    backgroundColor: '#0F172A',
+                    borderRadius: 4
+                }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                legend: {
+                    position: 'top',
+                    align: 'end',
+                    labels: { color: '#475569', boxWidth: 12, usePointStyle: true }
+                }
+            },
+            scales: {
+                x: { ticks: { color: '#64748B' }, grid: { display: false } },
+                y: { ticks: { color: '#64748B' }, grid: { color: '#F1F5F9' }, beginAtZero: true }
+            }
+        }
+    });
+</script>
+{% endblock %}

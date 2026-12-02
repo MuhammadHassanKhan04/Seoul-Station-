@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+venv/
+.venv/
+env/
+
+# SQLite database (auto-initialized on startup)
+*.db
+*.sqlite
+*.sqlite3
+
+# Environment / IDE
+.env
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
