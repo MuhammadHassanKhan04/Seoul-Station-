@@ -99,7 +99,8 @@ def load_global_state():
 def inject_globals():
     return {
         'now': datetime.datetime.now,
-        'today_date': datetime.date.today().isoformat()
+        'today_date': datetime.date.today().isoformat(),
+        'is_ephemeral_vercel': database.IS_VERCEL and not database.USE_POSTGRES
     }
 
 
@@ -534,7 +535,7 @@ def admin_transfer():
             db.execute(
                 """INSERT INTO stock_levels (product_id, location, quantity, updated_at)
                    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-                   ON CONFLICT(product_id, location) DO UPDATE SET quantity = quantity + excluded.quantity""",
+                   ON CONFLICT(product_id, location) DO UPDATE SET quantity = stock_levels.quantity + excluded.quantity, updated_at = CURRENT_TIMESTAMP""",
                 (product_id, to_location, quantity)
             )
             transfer_status = 'received'
@@ -1100,7 +1101,14 @@ def receive_action(transfer_id):
     ).fetchone()
 
     if not transfer:
-        flash("Transfer dispatch record not found.", "danger")
+        if database.IS_VERCEL and not database.USE_POSTGRES:
+            flash("Transfer dispatch record not found because Vercel temporary storage (/tmp) reset across containers. Connect DATABASE_URL (PostgreSQL) in Vercel Settings to share data across browsers.", "danger")
+        else:
+            flash("Transfer dispatch record not found.", "danger")
+        return redirect(url_for('receive_stock'))
+
+    if transfer['status'] != 'pending':
+        flash(f"Dispatch #{transfer_id} has already been marked as {transfer['status'].replace('_', ' ')}.", "info")
         return redirect(url_for('receive_stock'))
 
     prod = db.execute("SELECT name FROM products WHERE id = ?", (transfer['product_id'],)).fetchone()
@@ -1113,7 +1121,7 @@ def receive_action(transfer_id):
             INSERT INTO stock_levels (product_id, location, quantity, updated_at)
             VALUES (?, 'branch_warehouse', ?, CURRENT_TIMESTAMP)
             ON CONFLICT(product_id, location) DO UPDATE SET
-                quantity = quantity + excluded.quantity,
+                quantity = stock_levels.quantity + excluded.quantity,
                 updated_at = CURRENT_TIMESTAMP
         """, (transfer['product_id'], transfer['quantity']))
 
