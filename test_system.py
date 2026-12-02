@@ -171,16 +171,18 @@ def run_tests():
     print("\n--- 9. Verify All Admin & User Pages Render (200 OK) ---")
     # Admin pages
     for path in ['/admin/dashboard', '/admin/users', '/admin/products', '/admin/transfer',
-                 '/admin/inventory', '/admin/corrections', '/admin/history', '/admin/notifications']:
+                 '/admin/inventory', '/admin/corrections', '/admin/history', '/admin/notifications', '/api/live-status']:
         r = client.get(path)
         assert r.status_code == 200, f"Failed {path}: {r.status_code}"
     # User pages
     client.get('/logout')
     client.post('/login', data={'email': 'usman@seoulstation.com', 'password': 'password123'}, follow_redirects=True)
-    for path in ['/user/dashboard', '/user/receive', '/user/inventory', '/user/history']:
+    for path in ['/user/dashboard', '/user/receive', '/user/inventory', '/user/history', '/api/live-status']:
         r = client.get(path)
         assert r.status_code == 200, f"Failed {path}: {r.status_code}"
-    print("✓ All 12 Admin & User templates rendered cleanly (200 OK)")
+    live = client.get('/api/live-status').get_json()
+    assert live['role'] == 'user' and 'pending_count' in live
+    print("✓ All 12 Admin & User templates + live-status sync API verified (200 OK)")
 
     # Cleanup test records so production DB stays clean
     db.execute("DELETE FROM notifications")

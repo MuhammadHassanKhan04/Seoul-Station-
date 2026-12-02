@@ -203,4 +203,65 @@ document.addEventListener('DOMContentLoaded', function() {
 
     setupTableSearch('table-search-input', 'searchable-table');
     setupCategoryFilter('filter-pills', 'filterable-item');
+
+    // Cross-browser real-time sync polling
+    const userRole = document.body.dataset.userRole;
+    if (userRole === 'admin' || userRole === 'user') {
+        let baselineTransferId = null;
+        let baselineNotifId = null;
+        const path = window.location.pathname;
+        const isInventoryForm = path.includes('/inventory');
+
+        async function pollLiveStatus() {
+            if (document.hidden) return;
+            try {
+                const res = await fetch('/api/live-status', { cache: 'no-store' });
+                if (!res.ok) return;
+                const data = await res.json();
+
+                if (data.role === 'user') {
+                    const badge = document.getElementById('nav-receive-badge');
+                    if (badge) {
+                        badge.textContent = data.pending_count;
+                        badge.classList.toggle('d-none', data.pending_count === 0);
+                    }
+                    if (baselineTransferId === null) {
+                        baselineTransferId = data.latest_transfer_id;
+                    } else if (data.latest_transfer_id > baselineTransferId) {
+                        baselineTransferId = data.latest_transfer_id;
+                        if (isInventoryForm) {
+                            const banner = document.getElementById('live-sync-banner');
+                            const text = document.getElementById('live-sync-text');
+                            if (banner && text) {
+                                text.textContent = 'New stock dispatched by Admin. Save your shift counts or check Receive Stock.';
+                                banner.classList.remove('d-none');
+                                banner.classList.add('d-flex');
+                            }
+                        } else if (path.includes('/user/dashboard') || path.includes('/user/receive')) {
+                            window.location.reload();
+                        }
+                    }
+                } else if (data.role === 'admin') {
+                    const badge = document.getElementById('nav-alerts-badge');
+                    if (badge) {
+                        badge.textContent = data.unread_count;
+                        badge.classList.toggle('d-none', data.unread_count === 0);
+                    }
+                    if (baselineNotifId === null) {
+                        baselineNotifId = data.latest_notif_id;
+                    } else if (data.latest_notif_id > baselineNotifId) {
+                        baselineNotifId = data.latest_notif_id;
+                        if (!isInventoryForm && (path.includes('/admin/dashboard') || path.includes('/admin/transfer') || path.includes('/admin/notifications'))) {
+                            window.location.reload();
+                        }
+                    }
+                }
+            } catch (e) {
+                // Ignore transient network errors during polling
+            }
+        }
+
+        pollLiveStatus();
+        setInterval(pollLiveStatus, 4000);
+    }
 });

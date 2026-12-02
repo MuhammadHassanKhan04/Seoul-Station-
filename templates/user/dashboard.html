@@ -180,6 +180,58 @@
         </div>
     </div>
 </div>
+
+<!-- Recent Dispatches Table -->
+<div class="card mt-4">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span>Recent Stock Dispatches</span>
+        <a href="{{ url_for('user_history') }}" class="small text-decoration-none fw-medium" style="color: var(--ss-blue);">View all</a>
+    </div>
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table table-hover mb-0">
+                <thead>
+                    <tr>
+                        <th>Time</th>
+                        <th>Product</th>
+                        <th>Category</th>
+                        <th>Route</th>
+                        <th>Qty</th>
+                        <th>Status</th>
+                        <th>Notes</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for t in recent_transfers %}
+                    <tr>
+                        <td class="text-muted small tabular-nums">{{ t.created_at[:16] }}</td>
+                        <td class="fw-medium">{{ t.product_name }}</td>
+                        <td><span class="pill pill-neutral">{{ t.category_name }}</span></td>
+                        <td class="small text-muted">
+                            {{ t.from_location.replace('_', ' ')|title }} &rarr; {{ t.to_location.replace('_', ' ')|title }}
+                        </td>
+                        <td class="fw-semibold tabular-nums">{{ t.quantity }}</td>
+                        <td>
+                            {% if t.status == 'pending' %}
+                            <span class="pill pill-warning">Pending</span>
+                            {% elif t.status == 'received' %}
+                            <span class="pill pill-success">Received</span>
+                            {% elif t.status == 'not_received' %}
+                            <span class="pill pill-danger">Not Received</span>
+                            {% endif %}
+                        </td>
+                        <td class="small text-muted">{{ t.notes or '-' }}</td>
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="7" class="text-center py-4 text-muted">No dispatches recorded yet.</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
 {% endblock %}
 
 {% block scripts %}

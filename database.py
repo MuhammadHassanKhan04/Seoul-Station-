@@ -1,23 +1,133 @@
 """
 Seoul Station Stock Management System - Database Module
-Handles database initialization, seeding, and connection management.
+Supports shared PostgreSQL (via DATABASE_URL / POSTGRES_URL for cloud/Vercel)
+and automatic SQLite fallback for local usage.
 """
 
 import sqlite3
 import os
+import re
 import tempfile
+import datetime
 from werkzeug.security import generate_password_hash
 
+DATABASE_URL = (
+    os.environ.get('DATABASE_URL')
+    or os.environ.get('POSTGRES_URL')
+    or os.environ.get('POSTGRES_PRISMA_URL')
+    or ''
+).strip()
+
+if DATABASE_URL.startswith('postgres://'):
+    DATABASE_URL = DATABASE_URL.replace('postgres://', 'postgresql://', 1)
+
+USE_POSTGRES = DATABASE_URL.startswith('postgresql://')
 IS_VERCEL = bool(os.environ.get('VERCEL') or os.environ.get('VERCEL_ENV'))
 
-if IS_VERCEL:
+if USE_POSTGRES:
+    DB_PATH = DATABASE_URL
+elif IS_VERCEL:
     DB_PATH = os.path.join(tempfile.gettempdir(), 'seoul_station.db')
 else:
     DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'seoul_station.db')
 
 
+class FlexRow(dict):
+    """Dict-like row that also supports integer indexing like sqlite3.Row."""
+
+    def __init__(self, data):
+        cleaned = {}
+        for k, v in data.items():
+            if isinstance(v, datetime.datetime):
+                cleaned[k] = v.strftime('%Y-%m-%d %H:%M:%S')
+            elif isinstance(v, datetime.date):
+                cleaned[k] = v.isoformat()
+            else:
+                cleaned[k] = v
+        super().__init__(cleaned)
+        self._values = list(cleaned.values())
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return self._values[key]
+        return super().__getitem__(key)
+
+
+class PgCursorWrapper:
+    """Wraps a psycopg2 RealDictCursor to match sqlite3 cursor semantics."""
+
+    def __init__(self, cur):
+        self._cur = cur
+        self.lastrowid = None
+
+    @staticmethod
+    def _translate_sql(sql):
+        # Convert INSERT OR IGNORE INTO ... -> INSERT INTO ... ON CONFLICT DO NOTHING
+        is_insert_or_ignore = bool(re.match(r'^\s*INSERT\s+OR\s+IGNORE\s+INTO\b', sql, re.IGNORECASE))
+        if is_insert_or_ignore:
+            sql = re.sub(r'^\s*INSERT\s+OR\s+IGNORE\s+INTO\b', 'INSERT INTO', sql, count=1, flags=re.IGNORECASE)
+            sql = sql.rstrip().rstrip(';') + ' ON CONFLICT DO NOTHING'
+
+        # Replace ? parameter placeholders with %s
+        sql = sql.replace('?', '%s')
+        return sql
+
+    def execute(self, sql, params=()):
+        translated = self._translate_sql(sql)
+        upper = translated.strip().upper()
+        needs_id = (
+            upper.startswith('INSERT INTO')
+            and 'ON CONFLICT' not in upper
+            and 'RETURNING' not in upper
+        )
+        if needs_id:
+            translated = translated.rstrip().rstrip(';') + ' RETURNING id'
+
+        self._cur.execute(translated, tuple(params) if params else None)
+        if needs_id:
+            row = self._cur.fetchone()
+            self.lastrowid = row['id'] if row else None
+        return self
+
+    def fetchone(self):
+        row = self._cur.fetchone()
+        return FlexRow(row) if row is not None else None
+
+    def fetchall(self):
+        return [FlexRow(r) for r in self._cur.fetchall()]
+
+
+class PgConnectionWrapper:
+    """Wraps a psycopg2 connection to match sqlite3 connection interface."""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def cursor(self):
+        from psycopg2.extras import RealDictCursor
+        return PgCursorWrapper(self._conn.cursor(cursor_factory=RealDictCursor))
+
+    def execute(self, sql, params=()):
+        cur = self.cursor()
+        return cur.execute(sql, params)
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        self._conn.close()
+
+
 def get_db():
-    """Returns a sqlite3 connection with Row factory."""
+    """Returns a database connection (PostgreSQL if DATABASE_URL set, else SQLite)."""
+    if USE_POSTGRES:
+        import psycopg2
+        conn = psycopg2.connect(DATABASE_URL)
+        return PgConnectionWrapper(conn)
+
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 5000")
@@ -26,7 +136,22 @@ def get_db():
 
 
 def ensure_db_ready():
-    """Initializes schema and seeds data if database or users table is missing."""
+    """Initializes schema and seeds data if tables are missing."""
+    if USE_POSTGRES:
+        try:
+            conn = get_db()
+            row = conn.execute(
+                "SELECT to_regclass('public.users') AS tbl"
+            ).fetchone()
+            conn.close()
+            if not row or row['tbl'] is None:
+                init_db()
+                seed_data()
+        except Exception:
+            init_db()
+            seed_data()
+        return
+
     needs_init = not os.path.exists(DB_PATH)
     if not needs_init:
         try:
@@ -48,8 +173,100 @@ def ensure_db_ready():
 def init_db():
     """Creates all tables if they don't exist."""
     conn = get_db()
-    cursor = conn.cursor()
 
+    if USE_POSTGRES:
+        statements = [
+            """CREATE TABLE IF NOT EXISTS users (
+                id SERIAL PRIMARY KEY,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('admin', 'user')),
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )""",
+            """CREATE TABLE IF NOT EXISTS categories (
+                id SERIAL PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                display_order INTEGER NOT NULL DEFAULT 0
+            )""",
+            """CREATE TABLE IF NOT EXISTS products (
+                id SERIAL PRIMARY KEY,
+                name TEXT NOT NULL,
+                category_id INTEGER NOT NULL REFERENCES categories(id),
+                low_stock_threshold INTEGER NOT NULL DEFAULT 20,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )""",
+            """CREATE TABLE IF NOT EXISTS stock_levels (
+                id SERIAL PRIMARY KEY,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                location TEXT NOT NULL CHECK(location IN ('main_warehouse', 'branch_warehouse', 'floor')),
+                quantity INTEGER NOT NULL DEFAULT 0,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(product_id, location)
+            )""",
+            """CREATE TABLE IF NOT EXISTS stock_transfers (
+                id SERIAL PRIMARY KEY,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                from_location TEXT NOT NULL,
+                to_location TEXT NOT NULL,
+                quantity INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'received', 'not_received')),
+                notes TEXT,
+                created_by INTEGER NOT NULL REFERENCES users(id),
+                received_by INTEGER REFERENCES users(id),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                received_at TIMESTAMP
+            )""",
+            """CREATE TABLE IF NOT EXISTS stock_corrections (
+                id SERIAL PRIMARY KEY,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                location TEXT NOT NULL,
+                old_quantity INTEGER NOT NULL,
+                new_quantity INTEGER NOT NULL,
+                reason TEXT,
+                created_by INTEGER NOT NULL REFERENCES users(id),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )""",
+            """CREATE TABLE IF NOT EXISTS daily_inventory (
+                id SERIAL PRIMARY KEY,
+                date TEXT NOT NULL,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                opening_stock INTEGER NOT NULL DEFAULT 0,
+                day_received INTEGER NOT NULL DEFAULT 0,
+                sold INTEGER NOT NULL DEFAULT 0,
+                night_received INTEGER NOT NULL DEFAULT 0,
+                closing_stock INTEGER NOT NULL DEFAULT 0,
+                notes TEXT,
+                created_by INTEGER NOT NULL REFERENCES users(id),
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(date, product_id)
+            )""",
+            """CREATE TABLE IF NOT EXISTS notifications (
+                id SERIAL PRIMARY KEY,
+                transfer_id INTEGER NOT NULL REFERENCES stock_transfers(id),
+                from_user INTEGER NOT NULL REFERENCES users(id),
+                to_role TEXT NOT NULL,
+                message TEXT NOT NULL,
+                is_read INTEGER NOT NULL DEFAULT 0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )""",
+            """CREATE TABLE IF NOT EXISTS activity_log (
+                id SERIAL PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id),
+                action TEXT NOT NULL,
+                details TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )"""
+        ]
+        for stmt in statements:
+            conn.execute(stmt)
+        conn.commit()
+        conn.close()
+        return
+
+    cursor = conn.cursor()
     cursor.executescript("""
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -232,7 +449,6 @@ def seed_data():
     for category_name, product_list in products.items():
         cat_id = cat_map[category_name]
         for product_name in product_list:
-            # Insert product (skip if already exists)
             cursor.execute(
                 "SELECT id FROM products WHERE name = ? AND category_id = ?",
                 (product_name, cat_id),
@@ -248,7 +464,6 @@ def seed_data():
             else:
                 product_id = row[0]
 
-            # Initialize stock_levels at all 3 locations with quantity 0
             for loc in locations:
                 cursor.execute(
                     "INSERT OR IGNORE INTO stock_levels (product_id, location, quantity) "
@@ -265,4 +480,4 @@ if __name__ == '__main__':
     init_db()
     print("Seeding data...")
     seed_data()
-    print(f"Database ready at: {DB_PATH}")
+    print(f"Database ready ({'PostgreSQL' if USE_POSTGRES else DB_PATH})")

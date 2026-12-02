@@ -57,6 +57,11 @@ def load_global_state():
                 "SELECT COUNT(*) FROM notifications WHERE to_role = 'admin' AND is_read = 0"
             ).fetchone()
             session['unread_count'] = row[0] if row else 0
+        else:
+            row = db.execute(
+                "SELECT COUNT(*) FROM stock_transfers WHERE to_location = 'branch_warehouse' AND status = 'pending'"
+            ).fetchone()
+            session['pending_receive_count'] = row[0] if row else 0
 
 
 @app.context_processor
@@ -188,7 +193,7 @@ def admin_dashboard():
         JOIN categories c ON p.category_id = c.id
         LEFT JOIN stock_levels sl ON p.id = sl.product_id
         WHERE p.is_active = 1
-        GROUP BY p.id
+        GROUP BY p.id, c.id, c.name, c.display_order
         ORDER BY c.display_order, p.name
     """
     all_products = db.execute(products_query).fetchall()
@@ -371,7 +376,7 @@ def admin_products():
         query += " AND p.category_id = ?"
         params.append(category_id)
 
-    query += " GROUP BY p.id ORDER BY c.display_order, p.name"
+    query += " GROUP BY p.id, c.id, c.name, c.display_order ORDER BY c.display_order, p.name"
     products = db.execute(query, params).fetchall()
 
     total_count = db.execute("SELECT COUNT(*) FROM products WHERE is_active = 1").fetchone()[0]
@@ -544,7 +549,7 @@ def admin_transfer():
         JOIN categories c ON p.category_id = c.id
         LEFT JOIN stock_levels sl ON p.id = sl.product_id
         WHERE p.is_active = 1
-        GROUP BY p.id
+        GROUP BY p.id, c.id, c.name, c.display_order
         ORDER BY c.display_order, p.name
     """
     products = db.execute(products_query).fetchall()
@@ -772,7 +777,7 @@ def admin_corrections():
         JOIN categories c ON p.category_id = c.id
         LEFT JOIN stock_levels sl ON p.id = sl.product_id
         WHERE p.is_active = 1
-        GROUP BY p.id
+        GROUP BY p.id, c.id, c.name, c.display_order
         ORDER BY c.display_order, p.name
     """).fetchall()
 
@@ -955,7 +960,7 @@ def user_dashboard():
         JOIN categories c ON p.category_id = c.id
         LEFT JOIN stock_levels sl ON p.id = sl.product_id
         WHERE p.is_active = 1
-        GROUP BY p.id
+        GROUP BY p.id, c.id, c.name, c.display_order
         ORDER BY c.display_order, p.name
     """
     all_products = db.execute(products_query).fetchall()
@@ -973,6 +978,16 @@ def user_dashboard():
         JOIN categories c ON p.category_id = c.id
         WHERE st.to_location = 'branch_warehouse' AND st.status = 'pending'
         ORDER BY st.created_at DESC
+    """).fetchall()
+
+    # Recent transfers (all branch/floor dispatches from admin)
+    recent_transfers = db.execute("""
+        SELECT st.*, p.name as product_name, c.name as category_name
+        FROM stock_transfers st
+        JOIN products p ON st.product_id = p.id
+        JOIN categories c ON p.category_id = c.id
+        ORDER BY st.created_at DESC
+        LIMIT 10
     """).fetchall()
 
     # Category breakdown
@@ -1002,6 +1017,7 @@ def user_dashboard():
         total_branch_stock=total_branch_stock,
         total_floor_stock=total_floor_stock,
         pending_transfers=pending_transfers,
+        recent_transfers=recent_transfers,
         category_stats=category_stats,
         chart_labels=chart_labels,
         chart_branch=chart_branch,
@@ -1208,11 +1224,48 @@ def api_stock_data():
         JOIN categories c ON p.category_id = c.id
         LEFT JOIN stock_levels sl ON p.id = sl.product_id
         WHERE p.is_active = 1
-        GROUP BY p.id
+        GROUP BY p.id, c.id, c.name, c.display_order
         ORDER BY c.display_order, p.name
     """).fetchall()
 
     return jsonify([dict(p) for p in products])
+
+
+@app.route('/api/live-status')
+@login_required
+def api_live_status():
+    """Lightweight polling endpoint for real-time cross-browser updates."""
+    db = get_db()
+    role = session.get('user_role')
+
+    if role == 'admin':
+        unread_row = db.execute(
+            "SELECT COUNT(*) FROM notifications WHERE to_role = 'admin' AND is_read = 0"
+        ).fetchone()
+        latest_notif = db.execute(
+            "SELECT COALESCE(MAX(id), 0) FROM notifications WHERE to_role = 'admin'"
+        ).fetchone()
+        latest_transfer = db.execute(
+            "SELECT COALESCE(MAX(id), 0) FROM stock_transfers"
+        ).fetchone()
+        return jsonify({
+            'role': 'admin',
+            'unread_count': unread_row[0] if unread_row else 0,
+            'latest_notif_id': latest_notif[0] if latest_notif else 0,
+            'latest_transfer_id': latest_transfer[0] if latest_transfer else 0
+        })
+
+    pending_row = db.execute(
+        "SELECT COUNT(*) FROM stock_transfers WHERE to_location = 'branch_warehouse' AND status = 'pending'"
+    ).fetchone()
+    latest_transfer = db.execute(
+        "SELECT COALESCE(MAX(id), 0) FROM stock_transfers"
+    ).fetchone()
+    return jsonify({
+        'role': 'user',
+        'pending_count': pending_row[0] if pending_row else 0,
+        'latest_transfer_id': latest_transfer[0] if latest_transfer else 0
+    })
 
 
 # ==========================================
