@@ -42,14 +42,45 @@ def close_db(e=None):
 # --- Context Processor & Before Request ---
 @app.before_request
 def load_global_state():
+    if request.endpoint in (None, 'static', 'login', 'logout'):
+        return
+
     if 'user_id' in session:
         db = get_db()
         user_exists = db.execute(
             "SELECT id, is_active, role FROM users WHERE id = ?",
             (session['user_id'],)
         ).fetchone()
+
+        if not user_exists:
+            # On Vercel without external PostgreSQL, /tmp is per-container.
+            # Rehydrate the signed session user into the container's /tmp DB instead of logging them out.
+            if database.IS_VERCEL and not database.USE_POSTGRES and session.get('user_email'):
+                db.execute(
+                    """INSERT OR IGNORE INTO users (id, name, email, password_hash, role, is_active)
+                       VALUES (?, ?, ?, '', ?, 1)""",
+                    (
+                        session['user_id'],
+                        session.get('user_name', 'Staff'),
+                        session.get('user_email'),
+                        session.get('user_role', 'user'),
+                    )
+                )
+                db.commit()
+                user_exists = db.execute(
+                    "SELECT id, is_active, role FROM users WHERE id = ?",
+                    (session['user_id'],)
+                ).fetchone()
+            else:
+                session.clear()
+                if request.path.startswith('/api/'):
+                    return jsonify({'error': 'Session expired'}), 401
+                return redirect(url_for('login'))
+
         if not user_exists or user_exists['is_active'] != 1:
             session.clear()
+            if request.path.startswith('/api/'):
+                return jsonify({'error': 'Account inactive'}), 401
             return redirect(url_for('login'))
 
         if user_exists['role'] == 'admin':

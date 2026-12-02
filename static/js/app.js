@@ -217,6 +217,8 @@ document.addEventListener('DOMContentLoaded', function() {
             try {
                 const res = await fetch('/api/live-status', { cache: 'no-store' });
                 if (!res.ok) return;
+                const ct = res.headers.get('content-type') || '';
+                if (!ct.includes('application/json')) return;
                 const data = await res.json();
 
                 if (data.role === 'user') {
