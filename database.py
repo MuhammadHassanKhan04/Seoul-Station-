@@ -9,18 +9,54 @@ import os
 import re
 import tempfile
 import datetime
+from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
 from werkzeug.security import generate_password_hash
 
-DATABASE_URL = (
-    os.environ.get('DATABASE_URL')
-    or os.environ.get('POSTGRES_URL')
-    or os.environ.get('POSTGRES_PRISMA_URL')
-    or ''
-).strip()
 
-if DATABASE_URL.startswith('postgres://'):
-    DATABASE_URL = DATABASE_URL.replace('postgres://', 'postgresql://', 1)
+def _resolve_database_url():
+    """Finds PostgreSQL URL across standard and Vercel Marketplace env var names."""
+    candidates = [
+        'DATABASE_URL',
+        'POSTGRES_URL',
+        'POSTGRES_URL_NON_POOLING',
+        'DATABASE_URL_UNPOOLED',
+        'POSTGRES_PRISMA_URL',
+    ]
+    raw = ''
+    for key in candidates:
+        val = os.environ.get(key, '').strip()
+        if val:
+            raw = val
+            break
 
+    if not raw:
+        # Support prefixed variables from Vercel Marketplace integrations (e.g. STORAGE_DATABASE_URL)
+        for key, val in sorted(os.environ.items()):
+            if (key.endswith('_DATABASE_URL') or key.endswith('_POSTGRES_URL')) and val.strip():
+                raw = val.strip()
+                break
+
+    if not raw:
+        return ''
+
+    if raw.startswith('postgres://'):
+        raw = raw.replace('postgres://', 'postgresql://', 1)
+
+    if not raw.startswith('postgresql://'):
+        return raw
+
+    # Strip libpq-incompatible query parameters (e.g. Prisma's pgbouncer=true)
+    parsed = urlparse(raw)
+    if parsed.query:
+        filtered_qs = [
+            (k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+            if k not in ('pgbouncer', 'supa', 'connection_limit')
+        ]
+        raw = urlunparse(parsed._replace(query=urlencode(filtered_qs)))
+    return raw
+
+
+DATABASE_URL = _resolve_database_url()
 USE_POSTGRES = DATABASE_URL.startswith('postgresql://')
 IS_VERCEL = bool(os.environ.get('VERCEL') or os.environ.get('VERCEL_ENV'))
 
