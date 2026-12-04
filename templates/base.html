@@ -62,6 +62,9 @@
                         </a>
                     </li>
                     <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint == 'user_transfer' %}active{% endif %}" href="{{ url_for('user_transfer') }}">Move to Floor</a>
+                    </li>
+                    <li class="nav-item">
                         <a class="nav-link {% if request.endpoint == 'user_inventory' %}active{% endif %}" href="{{ url_for('user_inventory') }}">Inventory</a>
                     </li>
                     <li class="nav-item">

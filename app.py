@@ -87,12 +87,118 @@ def load_global_state():
             row = db.execute(
                 "SELECT COUNT(*) FROM notifications WHERE to_role = 'admin' AND is_read = 0"
             ).fetchone()
-            session['unread_count'] = row[0] if row else 0
+            notif_count = row[0] if row else 0
+            expiring = get_expiring_batches(db, days=14, only_undismissed=True)
+            session['unread_count'] = notif_count + len(expiring)
         else:
             row = db.execute(
                 "SELECT COUNT(*) FROM stock_transfers WHERE to_location = 'branch_warehouse' AND status = 'pending'"
             ).fetchone()
             session['pending_receive_count'] = row[0] if row else 0
+
+
+def get_expiring_batches(db, days=14, only_undismissed=False):
+    """Returns batches expiring within `days` (or already expired) that still have active stock."""
+    today = datetime.date.today()
+    cutoff = (today + datetime.timedelta(days=days)).isoformat()
+    rows = db.execute("""
+        SELECT sb.id, sb.product_id, sb.quantity_added, sb.remaining_quantity,
+               sb.expiry_date, sb.notes, sb.is_alert_dismissed, sb.created_at,
+               p.name as product_name, c.name as category_name,
+               COALESCE(MAX(CASE WHEN sl.location = 'main_warehouse' THEN sl.quantity END), 0) as main_stock,
+               COALESCE(MAX(CASE WHEN sl.location = 'branch_warehouse' THEN sl.quantity END), 0) as branch_stock,
+               COALESCE(MAX(CASE WHEN sl.location = 'floor' THEN sl.quantity END), 0) as floor_stock
+        FROM stock_batches sb
+        JOIN products p ON sb.product_id = p.id
+        JOIN categories c ON p.category_id = c.id
+        LEFT JOIN stock_levels sl ON p.id = sl.product_id
+        WHERE p.is_active = 1
+          AND sb.remaining_quantity > 0
+          AND sb.expiry_date <= ?
+        GROUP BY sb.id, p.id, c.id, p.name, c.name
+        ORDER BY sb.expiry_date ASC, sb.id ASC
+    """, (cutoff,)).fetchall()
+
+    results = []
+    for r in rows:
+        if only_undismissed and r['is_alert_dismissed'] == 1:
+            continue
+        total_stock = r['main_stock'] + r['branch_stock'] + r['floor_stock']
+        if total_stock <= 0:
+            continue
+        try:
+            exp_date = datetime.date.fromisoformat(r['expiry_date'])
+            days_left = (exp_date - today).days
+        except ValueError:
+            days_left = 0
+        results.append({
+            'id': r['id'],
+            'product_id': r['product_id'],
+            'product_name': r['product_name'],
+            'category_name': r['category_name'],
+            'expiry_date': r['expiry_date'],
+            'days_left': days_left,
+            'is_expired': days_left < 0,
+            'remaining_quantity': min(r['remaining_quantity'], total_stock),
+            'main_stock': r['main_stock'],
+            'branch_stock': r['branch_stock'],
+            'floor_stock': r['floor_stock'],
+            'total_stock': total_stock,
+            'is_alert_dismissed': r['is_alert_dismissed'],
+            'notes': r['notes'] or ''
+        })
+    return results
+
+
+def consume_product_batches(db, product_id, qty_sold):
+    """Deducts sold units from active stock_batches using FEFO (earliest expiry first)."""
+    if qty_sold <= 0:
+        return
+    batches = db.execute("""
+        SELECT id, remaining_quantity
+        FROM stock_batches
+        WHERE product_id = ? AND remaining_quantity > 0
+        ORDER BY expiry_date ASC, id ASC
+    """, (product_id,)).fetchall()
+
+    remaining_to_deduct = qty_sold
+    for b in batches:
+        if remaining_to_deduct <= 0:
+            break
+        take = min(b['remaining_quantity'], remaining_to_deduct)
+        db.execute(
+            "UPDATE stock_batches SET remaining_quantity = remaining_quantity - ? WHERE id = ?",
+            (take, b['id'])
+        )
+        remaining_to_deduct -= take
+
+
+def sync_batches_with_total_stock(db, product_id):
+    """Caps active batch remaining_quantity to the product's actual total stock across all locations."""
+    row = db.execute(
+        "SELECT COALESCE(SUM(quantity), 0) as total_qty FROM stock_levels WHERE product_id = ?",
+        (product_id,)
+    ).fetchone()
+    total_qty = row['total_qty'] if row else 0
+
+    batches = db.execute("""
+        SELECT id, remaining_quantity
+        FROM stock_batches
+        WHERE product_id = ? AND remaining_quantity > 0
+        ORDER BY expiry_date ASC, id ASC
+    """, (product_id,)).fetchall()
+    batch_sum = sum(b['remaining_quantity'] for b in batches)
+    if batch_sum > total_qty:
+        excess = batch_sum - total_qty
+        for b in batches:
+            if excess <= 0:
+                break
+            reduce_by = min(b['remaining_quantity'], excess)
+            db.execute(
+                "UPDATE stock_batches SET remaining_quantity = remaining_quantity - ? WHERE id = ?",
+                (reduce_by, b['id'])
+            )
+            excess -= reduce_by
 
 
 @app.context_processor
@@ -233,7 +339,7 @@ def admin_dashboard():
     low_stock_items = [p for p in all_products if p['branch_stock'] <= p['low_stock_threshold']]
 
     total_products = len(all_products)
-    total_units = sum(p['branch_stock'] + p['floor_stock'] for p in all_products)
+    total_units = sum(p['main_stock'] + p['branch_stock'] + p['floor_stock'] for p in all_products)
 
     # Pending transfers
     pending_row = db.execute(
@@ -241,14 +347,12 @@ def admin_dashboard():
     ).fetchone()
     pending_transfers_count = pending_row[0] if pending_row else 0
 
+    # Expiring batches (within 14 days)
+    expiring_batches = get_expiring_batches(db, days=14, only_undismissed=False)
+
     # Category stats
     categories = db.execute("SELECT * FROM categories ORDER BY display_order").fetchall()
     category_stats = []
-    chart_labels = []
-    chart_main = []
-    chart_branch = []
-    chart_floor = []
-    chart_totals = []
 
     for cat in categories:
         cat_prods = [p for p in all_products if p['category_id'] == cat['id']]
@@ -265,13 +369,8 @@ def admin_dashboard():
             'floor_stock': f,
             'total_stock': tot
         })
-        chart_labels.append(cat['name'])
-        chart_main.append(m)
-        chart_branch.append(b)
-        chart_floor.append(f)
-        chart_totals.append(tot)
 
-    # Recent Transfers
+    # Recent Transfers (compact)
     recent_transfers = db.execute("""
         SELECT st.*, p.name as product_name, c.name as category_name,
                u1.name as creator_name
@@ -280,7 +379,7 @@ def admin_dashboard():
         JOIN categories c ON p.category_id = c.id
         LEFT JOIN users u1 ON st.created_by = u1.id
         ORDER BY st.created_at DESC
-        LIMIT 10
+        LIMIT 6
     """).fetchall()
 
     return render_template(
@@ -288,14 +387,10 @@ def admin_dashboard():
         total_products=total_products,
         total_units=total_units,
         low_stock_items=low_stock_items,
+        expiring_batches=expiring_batches,
         pending_transfers_count=pending_transfers_count,
         category_stats=category_stats,
-        recent_transfers=recent_transfers,
-        chart_labels=chart_labels,
-        chart_main=chart_main,
-        chart_branch=chart_branch,
-        chart_floor=chart_floor,
-        chart_totals=chart_totals
+        recent_transfers=recent_transfers
     )
 
 
@@ -389,6 +484,7 @@ def admin_user_delete(user_id):
 def admin_products():
     db = get_db()
     category_id = request.args.get('category', type=int)
+    low_stock_only = request.args.get('low_stock', type=int)
 
     categories = db.execute("SELECT * FROM categories ORDER BY display_order").fetchall()
 
@@ -397,10 +493,12 @@ def admin_products():
                c.name as category_name,
                COALESCE(MAX(CASE WHEN sl.location = 'main_warehouse' THEN sl.quantity END), 0) as main_stock,
                COALESCE(MAX(CASE WHEN sl.location = 'branch_warehouse' THEN sl.quantity END), 0) as branch_stock,
-               COALESCE(MAX(CASE WHEN sl.location = 'floor' THEN sl.quantity END), 0) as floor_stock
+               COALESCE(MAX(CASE WHEN sl.location = 'floor' THEN sl.quantity END), 0) as floor_stock,
+               MIN(CASE WHEN sb.remaining_quantity > 0 THEN sb.expiry_date END) as next_expiry
         FROM products p
         JOIN categories c ON p.category_id = c.id
         LEFT JOIN stock_levels sl ON p.id = sl.product_id
+        LEFT JOIN stock_batches sb ON p.id = sb.product_id
         WHERE p.is_active = 1
     """
     params = []
@@ -411,14 +509,20 @@ def admin_products():
     query += " GROUP BY p.id, c.id, c.name, c.display_order ORDER BY c.display_order, p.name"
     products = db.execute(query, params).fetchall()
 
+    if low_stock_only:
+        products = [p for p in products if p['branch_stock'] <= p['low_stock_threshold']]
+
     total_count = db.execute("SELECT COUNT(*) FROM products WHERE is_active = 1").fetchone()[0]
+    expiring_cutoff = (datetime.date.today() + datetime.timedelta(days=14)).isoformat()
 
     return render_template(
         'admin/products.html',
         products=products,
         categories=categories,
         selected_category=category_id,
-        total_count=total_count
+        low_stock_only=bool(low_stock_only),
+        total_count=total_count,
+        expiring_cutoff=expiring_cutoff
     )
 
 
@@ -428,11 +532,22 @@ def admin_product_add():
     name = request.form.get('name', '').strip().upper()
     category_id = request.form.get('category_id', type=int)
     threshold = request.form.get('low_stock_threshold', 20, type=int)
-    initial_main_stock = request.form.get('initial_main_stock', 0, type=int)
+    initial_main_stock = request.form.get('initial_main_stock', 0, type=int) or 0
+    expiry_date = request.form.get('expiry_date', '').strip()
 
     if not name or not category_id:
         flash("Product name and category are required.", "danger")
         return redirect(url_for('admin_products'))
+
+    if initial_main_stock > 0:
+        if not expiry_date:
+            flash("Expiry date is required whenever initial stock quantity is greater than 0.", "danger")
+            return redirect(url_for('admin_products'))
+        try:
+            datetime.date.fromisoformat(expiry_date)
+        except ValueError:
+            flash("Invalid expiry date format.", "danger")
+            return redirect(url_for('admin_products'))
 
     db = get_db()
     existing = db.execute(
@@ -458,8 +573,82 @@ def admin_product_add():
             (product_id, loc, qty)
         )
 
+    if initial_main_stock > 0:
+        db.execute(
+            """INSERT INTO stock_batches (product_id, quantity_added, remaining_quantity, expiry_date, notes, created_by)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (product_id, initial_main_stock, initial_main_stock, expiry_date, 'Initial Main Warehouse stock', session['user_id'])
+        )
+
     db.commit()
     flash(f"Product '{name}' added successfully to inventory.", "success")
+    return redirect(url_for('admin_products'))
+
+
+@app.route('/admin/products/add-stock', methods=['POST'])
+@admin_required
+def admin_product_add_stock():
+    """Add stock units to Main Warehouse with mandatory expiry date."""
+    product_id = request.form.get('product_id', type=int)
+    quantity = request.form.get('quantity', type=int)
+    expiry_date = request.form.get('expiry_date', '').strip()
+    notes = request.form.get('notes', '').strip()
+
+    if not product_id or not quantity or quantity <= 0:
+        flash("Please select a product and enter a valid positive quantity.", "danger")
+        return redirect(url_for('admin_products'))
+
+    if not expiry_date:
+        flash("Expiry date is mandatory when adding stock to Main Warehouse.", "danger")
+        return redirect(url_for('admin_products'))
+
+    try:
+        datetime.date.fromisoformat(expiry_date)
+    except ValueError:
+        flash("Invalid expiry date format.", "danger")
+        return redirect(url_for('admin_products'))
+
+    db = get_db()
+    prod = db.execute("SELECT name FROM products WHERE id = ? AND is_active = 1", (product_id,)).fetchone()
+    if not prod:
+        flash("Product not found.", "danger")
+        return redirect(url_for('admin_products'))
+
+    db.execute("""
+        INSERT INTO stock_levels (product_id, location, quantity, updated_at)
+        VALUES (?, 'main_warehouse', ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(product_id, location) DO UPDATE SET
+            quantity = stock_levels.quantity + excluded.quantity,
+            updated_at = CURRENT_TIMESTAMP
+    """, (product_id, quantity))
+
+    db.execute("""
+        INSERT INTO stock_batches (product_id, quantity_added, remaining_quantity, expiry_date, notes, created_by)
+        VALUES (?, ?, ?, ?, ?, ?)
+    """, (product_id, quantity, quantity, expiry_date, notes or 'Main Warehouse stock-in', session['user_id']))
+
+    db.execute("""
+        INSERT INTO activity_log (user_id, action, details)
+        VALUES (?, 'STOCK_IN', ?)
+    """, (session['user_id'], f"Added {quantity} units of {prod['name']} to Main Warehouse (Exp: {expiry_date})"))
+
+    db.commit()
+    flash(f"Added {quantity} units of {prod['name']} to Main Warehouse (Expiry: {expiry_date}).", "success")
+    return redirect(url_for('admin_products'))
+
+
+@app.route('/admin/stock/reset', methods=['POST'])
+@admin_required
+def admin_stock_reset():
+    """Resets all stock quantities to 0 and clears transactional logs."""
+    confirm_text = request.form.get('confirm_text', '').strip().upper()
+    if confirm_text != 'RESET':
+        flash("Confirmation failed. Type RESET to zero out all stock.", "warning")
+        return redirect(url_for('admin_products'))
+
+    db = get_db()
+    database.reset_all_stock(db)
+    flash("All stock quantities have been reset to 0 and test history cleared.", "info")
     return redirect(url_for('admin_products'))
 
 
@@ -511,23 +700,22 @@ def admin_transfer():
             flash("All fields and a valid quantity are required.", "danger")
             return redirect(url_for('admin_transfer'))
 
-        # Check source stock (Main warehouse has unlimited supply, only check branch_warehouse)
-        if from_location != 'main_warehouse':
-            src_row = db.execute(
-                "SELECT quantity FROM stock_levels WHERE product_id = ? AND location = ?",
-                (product_id, from_location)
-            ).fetchone()
+        # Check source stock at both Main Warehouse and Branch Warehouse
+        src_row = db.execute(
+            "SELECT quantity FROM stock_levels WHERE product_id = ? AND location = ?",
+            (product_id, from_location)
+        ).fetchone()
 
-            avail_stock = src_row['quantity'] if src_row else 0
-            if avail_stock < quantity:
-                flash(f"Insufficient stock! Available at {from_location.replace('_', ' ')}: {avail_stock} units. You requested {quantity}.", "danger")
-                return redirect(url_for('admin_transfer'))
+        avail_stock = src_row['quantity'] if src_row else 0
+        if avail_stock < quantity:
+            flash(f"Insufficient stock! Available at {from_location.replace('_', ' ').title()}: {avail_stock} units. You requested {quantity}.", "danger")
+            return redirect(url_for('admin_transfer'))
 
-            # Deduct from source
-            db.execute(
-                "UPDATE stock_levels SET quantity = quantity - ?, updated_at = CURRENT_TIMESTAMP WHERE product_id = ? AND location = ?",
-                (quantity, product_id, from_location)
-            )
+        # Deduct from source
+        db.execute(
+            "UPDATE stock_levels SET quantity = quantity - ?, updated_at = CURRENT_TIMESTAMP WHERE product_id = ? AND location = ?",
+            (quantity, product_id, from_location)
+        )
 
         # Check if direct branch -> floor or main -> branch
         if from_location == 'branch_warehouse' and to_location == 'floor':
@@ -722,6 +910,13 @@ def save_inventory_data(date_str, json_data, redirect_url):
         # Formula: Closing = Opening + Day Received - Sold + Night Received
         closing = opening + day_rcv - sold + night_rcv
 
+        existing_inv = db.execute(
+            "SELECT sold FROM daily_inventory WHERE date = ? AND product_id = ?",
+            (date_str, prod_id)
+        ).fetchone()
+        prev_sold = existing_inv['sold'] if existing_inv else 0
+        delta_sold = max(0, sold - prev_sold)
+
         db.execute("""
             INSERT INTO daily_inventory (date, product_id, opening_stock, day_received, sold, night_received, closing_stock, notes, created_by, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -743,6 +938,9 @@ def save_inventory_data(date_str, json_data, redirect_url):
                 quantity = excluded.quantity,
                 updated_at = CURRENT_TIMESTAMP
         """, (prod_id, closing))
+
+        if delta_sold > 0:
+            consume_product_batches(db, prod_id, delta_sold)
 
     db.commit()
     flash(f"Inventory for {date_str} successfully recorded and saved in history!", "success")
@@ -795,6 +993,7 @@ def admin_corrections():
             VALUES (?, 'CORRECTION', ?)
         """, (session['user_id'], f"Corrected {prod_name} at {location} from {old_quantity} to {new_quantity}. Reason: {reason}"))
 
+        sync_batches_with_total_stock(db, product_id)
         db.commit()
         flash(f"Correction applied for {prod_name}: adjusted from {old_quantity} to {new_quantity}.", "success")
         return redirect(url_for('admin_corrections'))
@@ -942,12 +1141,26 @@ def admin_notifications():
         LIMIT 100
     """).fetchall()
 
-    unread_count = sum(1 for n in notifications if n['is_read'] == 0)
+    expiring_batches = get_expiring_batches(db, days=14, only_undismissed=False)
+    unread_notifs = sum(1 for n in notifications if n['is_read'] == 0)
+    undismissed_expiry = sum(1 for b in expiring_batches if b['is_alert_dismissed'] == 0)
+    unread_count = unread_notifs + undismissed_expiry
+
     return render_template(
         'admin/notifications.html',
         notifications=notifications,
+        expiring_batches=expiring_batches,
         unread_count=unread_count
     )
+
+
+@app.route('/admin/notifications/batch/<int:batch_id>/dismiss', methods=['POST'])
+@admin_required
+def admin_dismiss_expiry_alert(batch_id):
+    db = get_db()
+    db.execute("UPDATE stock_batches SET is_alert_dismissed = 1 WHERE id = ?", (batch_id,))
+    db.commit()
+    return redirect(url_for('admin_notifications'))
 
 
 @app.route('/admin/notifications/<int:notif_id>/read', methods=['POST'])
@@ -964,8 +1177,9 @@ def admin_notification_read(notif_id):
 def admin_notifications_read_all():
     db = get_db()
     db.execute("UPDATE notifications SET is_read = 1 WHERE to_role = 'admin'")
+    db.execute("UPDATE stock_batches SET is_alert_dismissed = 1 WHERE is_alert_dismissed = 0")
     db.commit()
-    flash("All notifications marked as read.", "info")
+    flash("All notifications and expiry alerts marked as read.", "info")
     return redirect(url_for('admin_notifications'))
 
 
@@ -1012,22 +1226,19 @@ def user_dashboard():
         ORDER BY st.created_at DESC
     """).fetchall()
 
-    # Recent transfers (all branch/floor dispatches from admin)
+    # Recent transfers (all branch/floor dispatches)
     recent_transfers = db.execute("""
         SELECT st.*, p.name as product_name, c.name as category_name
         FROM stock_transfers st
         JOIN products p ON st.product_id = p.id
         JOIN categories c ON p.category_id = c.id
         ORDER BY st.created_at DESC
-        LIMIT 10
+        LIMIT 6
     """).fetchall()
 
     # Category breakdown
     categories = db.execute("SELECT * FROM categories ORDER BY display_order").fetchall()
     category_stats = []
-    chart_labels = []
-    chart_branch = []
-    chart_floor = []
 
     for cat in categories:
         cat_prods = [p for p in all_products if p['category_id'] == cat['id']]
@@ -1039,9 +1250,6 @@ def user_dashboard():
             'branch_stock': b,
             'floor_stock': f
         })
-        chart_labels.append(cat['name'])
-        chart_branch.append(b)
-        chart_floor.append(f)
 
     return render_template(
         'user/dashboard.html',
@@ -1050,10 +1258,7 @@ def user_dashboard():
         total_floor_stock=total_floor_stock,
         pending_transfers=pending_transfers,
         recent_transfers=recent_transfers,
-        category_stats=category_stats,
-        chart_labels=chart_labels,
-        chart_branch=chart_branch,
-        chart_floor=chart_floor
+        category_stats=category_stats
     )
 
 
@@ -1142,13 +1347,14 @@ def receive_action(transfer_id):
         flash(f"Confirmed receipt of {transfer['quantity']} units of {prod_name}. Added to Branch Warehouse stock!", "success")
 
     elif action == 'not_received':
-        # Revert source stock (only if source was not main_warehouse)
-        if transfer['from_location'] != 'main_warehouse':
-            db.execute("""
-                UPDATE stock_levels
-                SET quantity = quantity + ?, updated_at = CURRENT_TIMESTAMP
-                WHERE product_id = ? AND location = ?
-            """, (transfer['quantity'], transfer['product_id'], transfer['from_location']))
+        # Revert source stock back to source location (Main Warehouse or Branch Warehouse)
+        db.execute("""
+            INSERT INTO stock_levels (product_id, location, quantity, updated_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(product_id, location) DO UPDATE SET
+                quantity = stock_levels.quantity + excluded.quantity,
+                updated_at = CURRENT_TIMESTAMP
+        """, (transfer['product_id'], transfer['from_location'], transfer['quantity']))
 
         # Update transfer status
         db.execute("""
@@ -1167,6 +1373,96 @@ def receive_action(transfer_id):
         flash(f"Report submitted to Admin: {transfer['quantity']} units of {prod_name} marked as Not Received.", "warning")
 
     return redirect(url_for('receive_stock'))
+
+
+# --- Staff Branch Warehouse -> Floor Transfer ---
+@app.route('/user/transfer', methods=['GET', 'POST'])
+@login_required
+def user_transfer():
+    if session.get('user_role') == 'admin':
+        return redirect(url_for('admin_transfer'))
+
+    db = get_db()
+
+    if request.method == 'POST':
+        product_id = request.form.get('product_id', type=int)
+        quantity = request.form.get('quantity', type=int)
+        notes = request.form.get('notes', '').strip()
+
+        if not product_id or not quantity or quantity <= 0:
+            flash("Please select a product and enter a valid quantity.", "danger")
+            return redirect(url_for('user_transfer'))
+
+        src_row = db.execute(
+            "SELECT quantity FROM stock_levels WHERE product_id = ? AND location = 'branch_warehouse'",
+            (product_id,)
+        ).fetchone()
+        avail_branch = src_row['quantity'] if src_row else 0
+
+        if avail_branch < quantity:
+            flash(f"Insufficient Branch Warehouse stock! Available: {avail_branch} units. Requested: {quantity}.", "danger")
+            return redirect(url_for('user_transfer'))
+
+        # Deduct from branch_warehouse and add to floor
+        db.execute(
+            "UPDATE stock_levels SET quantity = quantity - ?, updated_at = CURRENT_TIMESTAMP WHERE product_id = ? AND location = 'branch_warehouse'",
+            (quantity, product_id)
+        )
+        db.execute("""
+            INSERT INTO stock_levels (product_id, location, quantity, updated_at)
+            VALUES (?, 'floor', ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(product_id, location) DO UPDATE SET
+                quantity = stock_levels.quantity + excluded.quantity,
+                updated_at = CURRENT_TIMESTAMP
+        """, (product_id, quantity))
+
+        db.execute("""
+            INSERT INTO stock_transfers (product_id, from_location, to_location, quantity, status, notes, created_by, received_by, received_at)
+            VALUES (?, 'branch_warehouse', 'floor', ?, 'received', ?, ?, ?, CURRENT_TIMESTAMP)
+        """, (product_id, quantity, notes or 'Moved to shop floor by staff', session['user_id'], session['user_id']))
+
+        prod = db.execute("SELECT name FROM products WHERE id = ?", (product_id,)).fetchone()
+        prod_name = prod['name'] if prod else 'Item'
+
+        db.execute("""
+            INSERT INTO activity_log (user_id, action, details)
+            VALUES (?, 'FLOOR_TRANSFER', ?)
+        """, (session['user_id'], f"Staff {session.get('user_name')} moved {quantity} units of {prod_name} from Branch Warehouse to Floor"))
+
+        db.commit()
+        flash(f"Moved {quantity} units of {prod_name} from Branch Warehouse to Shop Floor.", "success")
+        return redirect(url_for('user_transfer'))
+
+    categories = db.execute("SELECT * FROM categories ORDER BY display_order").fetchall()
+    products = db.execute("""
+        SELECT p.id, p.name, p.category_id, c.name as category_name,
+               COALESCE(MAX(CASE WHEN sl.location = 'branch_warehouse' THEN sl.quantity END), 0) as branch_stock,
+               COALESCE(MAX(CASE WHEN sl.location = 'floor' THEN sl.quantity END), 0) as floor_stock
+        FROM products p
+        JOIN categories c ON p.category_id = c.id
+        LEFT JOIN stock_levels sl ON p.id = sl.product_id
+        WHERE p.is_active = 1
+        GROUP BY p.id, c.id, c.name, c.display_order
+        ORDER BY c.display_order, p.name
+    """).fetchall()
+
+    floor_transfers = db.execute("""
+        SELECT st.*, p.name as product_name, c.name as category_name, u.name as creator_name
+        FROM stock_transfers st
+        JOIN products p ON st.product_id = p.id
+        JOIN categories c ON p.category_id = c.id
+        LEFT JOIN users u ON st.created_by = u.id
+        WHERE st.from_location = 'branch_warehouse' AND st.to_location = 'floor'
+        ORDER BY st.created_at DESC
+        LIMIT 30
+    """).fetchall()
+
+    return render_template(
+        'user/transfer.html',
+        categories=categories,
+        products=products,
+        floor_transfers=floor_transfers
+    )
 
 
 # --- User Inventory ---
@@ -1281,6 +1577,7 @@ def api_live_status():
         unread_row = db.execute(
             "SELECT COUNT(*) FROM notifications WHERE to_role = 'admin' AND is_read = 0"
         ).fetchone()
+        expiring_count = len(get_expiring_batches(db, days=14, only_undismissed=True))
         latest_notif = db.execute(
             "SELECT COALESCE(MAX(id), 0) FROM notifications WHERE to_role = 'admin'"
         ).fetchone()
@@ -1289,7 +1586,7 @@ def api_live_status():
         ).fetchone()
         return jsonify({
             'role': 'admin',
-            'unread_count': unread_row[0] if unread_row else 0,
+            'unread_count': (unread_row[0] if unread_row else 0) + expiring_count,
             'latest_notif_id': latest_notif[0] if latest_notif else 0,
             'latest_transfer_id': latest_transfer[0] if latest_transfer else 0
         })

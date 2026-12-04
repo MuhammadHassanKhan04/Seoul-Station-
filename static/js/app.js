@@ -48,19 +48,33 @@ function saveDailyInventory(formId) {
     form.submit();
 }
 
+function applyTableRowVisibility(table) {
+    if (!table) return;
+    const rows = table.querySelectorAll('tbody tr');
+    rows.forEach(row => {
+        const catHidden = row.dataset.catHidden === '1';
+        const searchHidden = row.dataset.searchHidden === '1';
+        row.style.display = (catHidden || searchHidden) ? 'none' : '';
+    });
+}
+
 function setupTableSearch(searchInputId, tableId) {
     const searchInput = document.getElementById(searchInputId);
     const table = document.getElementById(tableId);
     if (!searchInput || !table) return;
 
-    searchInput.addEventListener('input', function() {
-        const term = this.value.trim().toLowerCase();
+    const runSearch = () => {
+        const term = searchInput.value.trim().toLowerCase();
         const rows = table.querySelectorAll('tbody tr');
         rows.forEach(row => {
-            const text = row.innerText.toLowerCase();
-            row.style.display = text.includes(term) ? '' : 'none';
+            const nameCell = row.querySelector('.product-name-cell');
+            const text = (nameCell ? nameCell.textContent : row.textContent).toLowerCase();
+            row.dataset.searchHidden = (!term || text.includes(term)) ? '0' : '1';
         });
-    });
+        applyTableRowVisibility(table);
+    };
+
+    searchInput.addEventListener('input', runSearch);
 }
 
 function setupCategoryFilter(containerClass, itemClass) {
@@ -76,18 +90,22 @@ function setupCategoryFilter(containerClass, itemClass) {
             const filter = this.dataset.filter;
             const items = document.querySelectorAll(`.${itemClass}`);
             items.forEach(item => {
-                if (filter === 'all' || item.dataset.category === filter) {
-                    item.style.display = '';
-                } else {
-                    item.style.display = 'none';
-                }
+                item.dataset.catHidden = (filter === 'all' || item.dataset.category === filter) ? '0' : '1';
             });
+            const table = document.getElementById('searchable-table');
+            if (table) {
+                applyTableRowVisibility(table);
+            } else {
+                items.forEach(item => {
+                    item.style.display = item.dataset.catHidden === '1' ? 'none' : '';
+                });
+            }
         });
     });
 }
 
 document.addEventListener('DOMContentLoaded', function() {
-    // Inventory auto-calculation
+    // 1. Inventory auto-calculation
     document.querySelectorAll('.inventory-row').forEach(row => {
         ['.inv-day-received', '.inv-sold', '.inv-night-received'].forEach(selector => {
             const el = row.querySelector(selector);
@@ -98,52 +116,119 @@ document.addEventListener('DOMContentLoaded', function() {
         calculateRowClosing(row);
     });
 
-    // Transfer form logic
+    // 2. Transfer form logic (Admin & Staff) - cross-browser reliable option rebuilding + exact stock display
     const transferCatFilter = document.getElementById('transfer-category-filter');
+    const transferSearchInput = document.getElementById('transfer-product-search');
     const transferProductSelect = document.getElementById('transfer-product-select');
     const fromLocationSelect = document.getElementById('from-location-select');
     const toLocationSelect = document.getElementById('to-location-select');
     const availableStockBadge = document.getElementById('available-stock-badge');
 
+    const cachedTransferOptions = transferProductSelect
+        ? Array.from(transferProductSelect.options).filter(o => o.value !== '').map(o => ({
+            value: o.value,
+            name: o.dataset.name || o.textContent.trim(),
+            categoryName: o.dataset.categoryName || '',
+            categoryId: o.dataset.categoryId || '',
+            stockMain: parseInt(o.dataset.stockMain) || 0,
+            stockBranch: parseInt(o.dataset.stockBranch) || 0,
+            stockFloor: parseInt(o.dataset.stockFloor) || 0,
+            selected: o.selected
+        }))
+        : [];
+
+    function getSourceLocation() {
+        if (fromLocationSelect) return fromLocationSelect.value;
+        return transferProductSelect ? (transferProductSelect.dataset.defaultLocation || 'branch_warehouse') : 'branch_warehouse';
+    }
+
+    function getStockForLocation(item, loc) {
+        if (loc === 'main_warehouse') return item.stockMain;
+        if (loc === 'branch_warehouse') return item.stockBranch;
+        if (loc === 'floor') return item.stockFloor;
+        return 0;
+    }
+
     function updateStockBadge() {
-        if (!transferProductSelect || !availableStockBadge || !fromLocationSelect) return;
+        if (!transferProductSelect || !availableStockBadge) return;
         const opt = transferProductSelect.selectedOptions[0];
-        const fromLoc = fromLocationSelect.value;
+        const fromLoc = getSourceLocation();
         const maxInput = document.getElementById('transfer-quantity');
 
-        if (fromLoc === 'main_warehouse') {
-            availableStockBadge.textContent = 'Main Warehouse: Unlimited';
-            availableStockBadge.className = 'pill pill-blue';
-            availableStockBadge.classList.remove('d-none');
-            if (maxInput) maxInput.removeAttribute('max');
-        } else if (opt && opt.value) {
+        if (opt && opt.value) {
             let stock = 0;
-            if (fromLoc === 'branch_warehouse') {
-                stock = parseInt(opt.dataset.stockBranch) || 0;
-            } else if (fromLoc === 'floor') {
-                stock = parseInt(opt.dataset.stockFloor) || 0;
-            }
+            if (fromLoc === 'main_warehouse') stock = parseInt(opt.dataset.stockMain) || 0;
+            else if (fromLoc === 'branch_warehouse') stock = parseInt(opt.dataset.stockBranch) || 0;
+            else if (fromLoc === 'floor') stock = parseInt(opt.dataset.stockFloor) || 0;
+
             availableStockBadge.textContent = `Available: ${stock} units`;
-            availableStockBadge.className = 'pill pill-neutral';
+            availableStockBadge.className = stock > 0 ? 'pill pill-blue' : 'pill pill-danger';
             availableStockBadge.classList.remove('d-none');
-            if (maxInput) maxInput.max = stock;
+            if (maxInput) {
+                maxInput.max = stock;
+            }
         } else {
             availableStockBadge.classList.add('d-none');
+            if (maxInput) maxInput.removeAttribute('max');
         }
     }
 
-    if (transferCatFilter && transferProductSelect) {
-        transferCatFilter.addEventListener('change', function() {
-            const catId = this.value;
-            Array.from(transferProductSelect.options).forEach(opt => {
-                if (!opt.value) return;
-                opt.style.display = (!catId || opt.dataset.categoryId === catId) ? '' : 'none';
-            });
-            transferProductSelect.value = '';
-            updateStockBadge();
+    function rebuildTransferOptions(preserveSelection) {
+        if (!transferProductSelect) return;
+        const catId = transferCatFilter ? transferCatFilter.value : '';
+        const term = transferSearchInput ? transferSearchInput.value.trim().toLowerCase() : '';
+        const fromLoc = getSourceLocation();
+        const currentVal = preserveSelection ? transferProductSelect.value : '';
+
+        transferProductSelect.innerHTML = '';
+        const placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.disabled = true;
+        placeholder.textContent = 'Select product';
+        transferProductSelect.appendChild(placeholder);
+
+        let matchedCount = 0;
+        let selectedStillExists = false;
+
+        cachedTransferOptions.forEach(item => {
+            if (catId && item.categoryId !== catId) return;
+            if (term && !item.name.toLowerCase().includes(term) && !item.categoryName.toLowerCase().includes(term)) return;
+
+            const stock = getStockForLocation(item, fromLoc);
+            const opt = document.createElement('option');
+            opt.value = item.value;
+            opt.dataset.categoryId = item.categoryId;
+            opt.dataset.stockMain = item.stockMain;
+            opt.dataset.stockBranch = item.stockBranch;
+            opt.dataset.stockFloor = item.stockFloor;
+            opt.textContent = `${item.name} (${item.categoryName}) — ${stock} units`;
+
+            if ((currentVal && currentVal === item.value) || (!preserveSelection && item.selected)) {
+                opt.selected = true;
+                selectedStillExists = true;
+            }
+            transferProductSelect.appendChild(opt);
+            matchedCount++;
         });
+
+        if (!selectedStillExists) {
+            placeholder.selected = true;
+        }
+        if (matchedCount === 0) {
+            placeholder.textContent = 'No matching products';
+        }
+        updateStockBadge();
     }
 
+    if (transferProductSelect) {
+        rebuildTransferOptions(false);
+    }
+    if (transferCatFilter) {
+        transferCatFilter.addEventListener('change', () => rebuildTransferOptions(true));
+    }
+    if (transferSearchInput) {
+        transferSearchInput.addEventListener('input', () => rebuildTransferOptions(true));
+    }
     if (fromLocationSelect && toLocationSelect) {
         fromLocationSelect.addEventListener('change', function() {
             const from = this.value;
@@ -161,19 +246,30 @@ document.addEventListener('DOMContentLoaded', function() {
             } else if (from === 'branch_warehouse') {
                 toLocationSelect.value = 'floor';
             }
-            updateStockBadge();
+            rebuildTransferOptions(true);
         });
     }
-
     if (transferProductSelect) {
         transferProductSelect.addEventListener('change', updateStockBadge);
-        updateStockBadge();
     }
 
-    // Correction form product & location selection
+    // 3. Correction form product & location selection
+    const corrCatFilter = document.getElementById('corr-category-filter');
     const corrProductSelect = document.getElementById('corr-product-select');
     const corrLocationSelect = document.getElementById('corr-location-select');
     const corrCurrentQty = document.getElementById('corr-current-qty');
+
+    const cachedCorrOptions = corrProductSelect
+        ? Array.from(corrProductSelect.options).filter(o => o.value !== '').map(o => ({
+            value: o.value,
+            name: o.dataset.name || o.textContent.trim(),
+            categoryName: o.dataset.categoryName || '',
+            categoryId: o.dataset.categoryId || '',
+            stockMain: parseInt(o.dataset.stockMain) || 0,
+            stockBranch: parseInt(o.dataset.stockBranch) || 0,
+            stockFloor: parseInt(o.dataset.stockFloor) || 0
+        }))
+        : [];
 
     function updateCorrectionCurrentQty() {
         if (!corrProductSelect || !corrLocationSelect || !corrCurrentQty) return;
@@ -185,15 +281,54 @@ document.addEventListener('DOMContentLoaded', function() {
             if (loc === 'branch_warehouse') qty = opt.dataset.stockBranch || 0;
             if (loc === 'floor') qty = opt.dataset.stockFloor || 0;
             corrCurrentQty.value = qty;
+        } else {
+            corrCurrentQty.value = 0;
         }
     }
 
-    if (corrProductSelect && corrLocationSelect) {
-        corrProductSelect.addEventListener('change', updateCorrectionCurrentQty);
-        corrLocationSelect.addEventListener('change', updateCorrectionCurrentQty);
+    function rebuildCorrectionOptions() {
+        if (!corrProductSelect) return;
+        const catId = corrCatFilter ? corrCatFilter.value : '';
+        const loc = corrLocationSelect ? corrLocationSelect.value : 'branch_warehouse';
+        const currentVal = corrProductSelect.value;
+
+        corrProductSelect.innerHTML = '';
+        const placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.disabled = true;
+        placeholder.selected = true;
+        placeholder.textContent = 'Select product';
+        corrProductSelect.appendChild(placeholder);
+
+        cachedCorrOptions.forEach(item => {
+            if (catId && item.categoryId !== catId) return;
+            const stock = getStockForLocation(item, loc);
+            const opt = document.createElement('option');
+            opt.value = item.value;
+            opt.dataset.categoryId = item.categoryId;
+            opt.dataset.stockMain = item.stockMain;
+            opt.dataset.stockBranch = item.stockBranch;
+            opt.dataset.stockFloor = item.stockFloor;
+            opt.textContent = `${item.name} (${item.categoryName}) — ${stock} units`;
+            if (currentVal && currentVal === item.value) {
+                opt.selected = true;
+                placeholder.selected = false;
+            }
+            corrProductSelect.appendChild(opt);
+        });
+        updateCorrectionCurrentQty();
     }
 
-    // Auto dismiss alerts after 5 seconds
+    if (corrProductSelect && corrLocationSelect) {
+        rebuildCorrectionOptions();
+        corrProductSelect.addEventListener('change', updateCorrectionCurrentQty);
+        corrLocationSelect.addEventListener('change', rebuildCorrectionOptions);
+        if (corrCatFilter) {
+            corrCatFilter.addEventListener('change', rebuildCorrectionOptions);
+        }
+    }
+
+    // 4. Auto dismiss alerts after 5 seconds
     document.querySelectorAll('.alert-dismissible').forEach(alert => {
         setTimeout(() => {
             const bsAlert = bootstrap.Alert.getInstance(alert) || new bootstrap.Alert(alert);
@@ -204,7 +339,7 @@ document.addEventListener('DOMContentLoaded', function() {
     setupTableSearch('table-search-input', 'searchable-table');
     setupCategoryFilter('filter-pills', 'filterable-item');
 
-    // Cross-browser real-time sync polling
+    // 5. Cross-browser real-time sync polling
     const userRole = document.body.dataset.userRole;
     if (userRole === 'admin' || userRole === 'user') {
         let baselineTransferId = null;
@@ -239,7 +374,7 @@ document.addEventListener('DOMContentLoaded', function() {
                                 banner.classList.remove('d-none');
                                 banner.classList.add('d-flex');
                             }
-                        } else if (path.includes('/user/dashboard') || path.includes('/user/receive')) {
+                        } else if (path.includes('/user/dashboard') || path.includes('/user/receive') || path.includes('/user/transfer')) {
                             window.location.reload();
                         }
                     }

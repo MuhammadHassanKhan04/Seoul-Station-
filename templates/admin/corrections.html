@@ -17,6 +17,7 @@
                     <div class="mb-3">
                         <label class="form-label">Location</label>
                         <select name="location" id="corr-location-select" class="form-select" required>
+                            <option value="main_warehouse">Main Warehouse</option>
                             <option value="branch_warehouse" selected>Branch Warehouse</option>
                             <option value="floor">Shop Floor</option>
                         </select>
@@ -24,7 +25,7 @@
 
                     <div class="mb-3">
                         <label class="form-label">Category Filter</label>
-                        <select id="corr-category-filter" class="form-select" onchange="filterCorrectionProducts(this.value)">
+                        <select id="corr-category-filter" class="form-select">
                             <option value="">All categories</option>
                             {% for c in categories %}
                             <option value="{{ c.id }}">{{ c.name }}</option>
@@ -38,6 +39,8 @@
                             <option value="" disabled selected>Select product</option>
                             {% for p in products %}
                             <option value="{{ p.id }}"
+                                    data-name="{{ p.name }}"
+                                    data-category-name="{{ p.category_name }}"
                                     data-category-id="{{ p.category_id }}"
                                     data-stock-main="{{ p.main_stock }}"
                                     data-stock-branch="{{ p.branch_stock }}"
@@ -129,18 +132,4 @@
         </div>
     </div>
 </div>
-{% endblock %}
-
-{% block scripts %}
-<script>
-    function filterCorrectionProducts(catId) {
-        const select = document.getElementById('corr-product-select');
-        Array.from(select.options).forEach(opt => {
-            if (!opt.value) return;
-            opt.style.display = (!catId || opt.dataset.categoryId === catId) ? '' : 'none';
-        });
-        select.value = '';
-        document.getElementById('corr-current-qty').value = 0;
-    }
-</script>
 {% endblock %}

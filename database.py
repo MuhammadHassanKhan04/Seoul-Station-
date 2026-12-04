@@ -135,9 +135,48 @@ def get_db():
     return conn
 
 
+_SCHEMA_READY = False
+
+
+def ensure_schema_updates():
+    """Creates new tables (like stock_batches) on existing databases."""
+    conn = get_db()
+    if USE_POSTGRES:
+        conn.execute("""CREATE TABLE IF NOT EXISTS stock_batches (
+            id SERIAL PRIMARY KEY,
+            product_id INTEGER NOT NULL REFERENCES products(id),
+            quantity_added INTEGER NOT NULL,
+            remaining_quantity INTEGER NOT NULL,
+            expiry_date TEXT NOT NULL,
+            notes TEXT,
+            is_alert_dismissed INTEGER NOT NULL DEFAULT 0,
+            created_by INTEGER NOT NULL REFERENCES users(id),
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )""")
+    else:
+        conn.execute("""CREATE TABLE IF NOT EXISTS stock_batches (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER NOT NULL,
+            quantity_added INTEGER NOT NULL,
+            remaining_quantity INTEGER NOT NULL,
+            expiry_date TEXT NOT NULL,
+            notes TEXT,
+            is_alert_dismissed INTEGER NOT NULL DEFAULT 0,
+            created_by INTEGER NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (product_id) REFERENCES products(id),
+            FOREIGN KEY (created_by) REFERENCES users(id)
+        )""")
+    conn.commit()
+    conn.close()
+
+
 def ensure_db_ready():
     """Initializes schema and seeds data if tables are missing."""
+    global _SCHEMA_READY
     if USE_POSTGRES:
+        if _SCHEMA_READY:
+            return
         try:
             conn = get_db()
             row = conn.execute(
@@ -147,9 +186,13 @@ def ensure_db_ready():
             if not row or row['tbl'] is None:
                 init_db()
                 seed_data()
+            else:
+                ensure_schema_updates()
+            _SCHEMA_READY = True
         except Exception:
             init_db()
             seed_data()
+            _SCHEMA_READY = True
         return
 
     needs_init = not os.path.exists(DB_PATH)
@@ -168,6 +211,26 @@ def ensure_db_ready():
     if needs_init:
         init_db()
         seed_data()
+    elif not _SCHEMA_READY:
+        ensure_schema_updates()
+    _SCHEMA_READY = True
+
+
+def reset_all_stock(conn=None):
+    """Resets all stock quantities to 0 and clears transactional history while keeping users & products."""
+    own_conn = conn is None
+    if own_conn:
+        conn = get_db()
+    conn.execute("DELETE FROM notifications")
+    conn.execute("DELETE FROM stock_transfers")
+    conn.execute("DELETE FROM stock_corrections")
+    conn.execute("DELETE FROM daily_inventory")
+    conn.execute("DELETE FROM stock_batches")
+    conn.execute("DELETE FROM activity_log")
+    conn.execute("UPDATE stock_levels SET quantity = 0, updated_at = CURRENT_TIMESTAMP")
+    conn.commit()
+    if own_conn:
+        conn.close()
 
 
 def init_db():
@@ -257,6 +320,17 @@ def init_db():
                 user_id INTEGER NOT NULL REFERENCES users(id),
                 action TEXT NOT NULL,
                 details TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )""",
+            """CREATE TABLE IF NOT EXISTS stock_batches (
+                id SERIAL PRIMARY KEY,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                quantity_added INTEGER NOT NULL,
+                remaining_quantity INTEGER NOT NULL,
+                expiry_date TEXT NOT NULL,
+                notes TEXT,
+                is_alert_dismissed INTEGER NOT NULL DEFAULT 0,
+                created_by INTEGER NOT NULL REFERENCES users(id),
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )"""
         ]
@@ -370,6 +444,20 @@ def init_db():
             details TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (user_id) REFERENCES users(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS stock_batches (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER NOT NULL,
+            quantity_added INTEGER NOT NULL,
+            remaining_quantity INTEGER NOT NULL,
+            expiry_date TEXT NOT NULL,
+            notes TEXT,
+            is_alert_dismissed INTEGER NOT NULL DEFAULT 0,
+            created_by INTEGER NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (product_id) REFERENCES products(id),
+            FOREIGN KEY (created_by) REFERENCES users(id)
         );
     """)
 

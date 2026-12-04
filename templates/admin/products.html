@@ -1,14 +1,18 @@
 {% extends "base.html" %}
 
-{% block title %}Products{% endblock %}
+{% block title %}Products & Main Stock{% endblock %}
 
 {% block content %}
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
     <div>
-        <h1 class="page-title">Products</h1>
-        <p class="page-subtitle">Manage catalog items, categories, and low-stock thresholds.</p>
+        <h1 class="page-title">Products &amp; Stock</h1>
+        <p class="page-subtitle">View Main, Branch, and Floor stock levels, add new stock with expiry dates, or manage catalog.</p>
     </div>
-    <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addProductModal">Add Product</button>
+    <div class="d-flex flex-wrap gap-2">
+        <button class="btn btn-outline-danger" data-bs-toggle="modal" data-bs-target="#resetStockModal">Reset All to 0</button>
+        <button class="btn btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#addProductModal">New Product</button>
+        <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addStockModal">Add Main Stock</button>
+    </div>
 </div>
 
 <!-- Filters & Search -->
@@ -18,7 +22,7 @@
             <div class="col-md-8">
                 <ul class="nav filter-pills mb-0">
                     <li class="nav-item">
-                        <a class="nav-link {% if not selected_category %}active{% endif %}" href="{{ url_for('admin_products') }}">
+                        <a class="nav-link {% if not selected_category and not low_stock_only %}active{% endif %}" href="{{ url_for('admin_products') }}">
                             All ({{ total_count }})
                         </a>
                     </li>
@@ -29,6 +33,11 @@
                         </a>
                     </li>
                     {% endfor %}
+                    <li class="nav-item">
+                        <a class="nav-link {% if low_stock_only %}active{% endif %}" href="{{ url_for('admin_products') }}?low_stock=1">
+                            Low Stock
+                        </a>
+                    </li>
                 </ul>
             </div>
             <div class="col-md-4">
@@ -48,10 +57,10 @@
                         <th>#</th>
                         <th>Product</th>
                         <th>Category</th>
-                        <th>Branch</th>
-                        <th>Floor</th>
-                        <th>Alert Limit</th>
-                        <th>Status</th>
+                        <th class="text-end">Main Warehouse</th>
+                        <th class="text-end">Branch</th>
+                        <th class="text-end">Floor</th>
+                        <th>Next Expiry</th>
                         <th class="text-end">Actions</th>
                     </tr>
                 </thead>
@@ -59,26 +68,36 @@
                     {% for p in products %}
                     <tr class="{% if p.branch_stock <= p.low_stock_threshold %}low-stock-row{% endif %}">
                         <td class="text-muted tabular-nums">{{ loop.index }}</td>
-                        <td class="fw-medium">{{ p.name }}</td>
+                        <td class="fw-medium product-name-cell">{{ p.name }}</td>
                         <td><span class="pill pill-neutral">{{ p.category_name }}</span></td>
-                        <td class="tabular-nums">
+                        <td class="text-end tabular-nums fw-semibold">{{ p.main_stock }}</td>
+                        <td class="text-end tabular-nums">
                             {% if p.branch_stock <= p.low_stock_threshold %}
                             <span class="pill pill-danger">{{ p.branch_stock }}</span>
                             {% else %}
                             <span class="fw-semibold">{{ p.branch_stock }}</span>
                             {% endif %}
                         </td>
-                        <td class="tabular-nums text-muted">{{ p.floor_stock }}</td>
-                        <td class="tabular-nums text-muted">{{ p.low_stock_threshold }}</td>
-                        <td>
-                            {% if p.is_active %}
-                            <span class="pill pill-success">Active</span>
+                        <td class="text-end tabular-nums text-muted">{{ p.floor_stock }}</td>
+                        <td class="small tabular-nums">
+                            {% if p.next_expiry and (p.main_stock + p.branch_stock + p.floor_stock) > 0 %}
+                                {% if p.next_expiry <= expiring_cutoff %}
+                                <span class="pill pill-danger">{{ p.next_expiry }}</span>
+                                {% else %}
+                                <span class="text-muted">{{ p.next_expiry }}</span>
+                                {% endif %}
                             {% else %}
-                            <span class="pill pill-neutral">Archived</span>
+                            <span class="text-muted">-</span>
                             {% endif %}
                         </td>
                         <td class="text-end">
                             <div class="d-inline-flex gap-1">
+                                <button class="btn btn-sm btn-primary py-1 px-2"
+                                        onclick="openAddStockFor({{ p.id }})"
+                                        data-bs-toggle="modal"
+                                        data-bs-target="#addStockModal">
+                                    + Stock
+                                </button>
                                 <button class="btn btn-sm btn-outline-secondary py-1 px-2" data-bs-toggle="modal" data-bs-target="#editProductModal{{ p.id }}">Edit</button>
                                 <form method="POST" action="{{ url_for('admin_product_delete', product_id=p.id) }}" onsubmit="return confirm('Archive {{ p.name }}?');">
                                     <button type="submit" class="btn btn-sm btn-outline-danger py-1 px-2">Archive</button>
@@ -121,6 +140,10 @@
                             </div>
                         </td>
                     </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="8" class="text-center py-4 text-muted">No products found.</td>
+                    </tr>
                     {% endfor %}
                 </tbody>
             </table>
@@ -128,7 +151,50 @@
     </div>
 </div>
 
-<!-- Add Product Modal -->
+<!-- Add Main Warehouse Stock Modal -->
+<div class="modal fade" id="addStockModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <form method="POST" action="{{ url_for('admin_product_add_stock') }}">
+                <div class="modal-header">
+                    <h5 class="modal-title h6 fw-bold">Add Stock to Main Warehouse</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="mb-3">
+                        <label class="form-label">Product</label>
+                        <select name="product_id" id="add-stock-product-select" class="form-select" required>
+                            <option value="" disabled selected>Select product</option>
+                            {% for p in products %}
+                            <option value="{{ p.id }}">{{ p.name }} ({{ p.category_name }}) &mdash; Main: {{ p.main_stock }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="row g-2 mb-3">
+                        <div class="col-6">
+                            <label class="form-label">Quantity (Units)</label>
+                            <input type="number" name="quantity" class="form-control" placeholder="e.g. 100" min="1" required>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label">Expiry Date (Required)</label>
+                            <input type="date" name="expiry_date" class="form-control" required>
+                        </div>
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label">Notes (Optional)</label>
+                        <input type="text" name="notes" class="form-control" placeholder="e.g. Supplier shipment #12">
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary">Add Stock</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- Add New Product Modal -->
 <div class="modal fade" id="addProductModal" tabindex="-1">
     <div class="modal-dialog">
         <div class="modal-content">
@@ -151,17 +217,78 @@
                             {% endfor %}
                         </select>
                     </div>
-                    <div class="mb-2">
-                        <label class="form-label">Low Stock Threshold</label>
-                        <input type="number" name="low_stock_threshold" class="form-control" value="20" min="1" required>
+                    <div class="row g-2 mb-3">
+                        <div class="col-6">
+                            <label class="form-label">Low Stock Alert</label>
+                            <input type="number" name="low_stock_threshold" class="form-control" value="20" min="1" required>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label">Initial Main Stock</label>
+                            <input type="number" name="initial_main_stock" id="new-prod-init-stock" class="form-control" value="0" min="0">
+                        </div>
+                    </div>
+                    <div class="mb-2" id="new-prod-expiry-group" style="display: none;">
+                        <label class="form-label">Expiry Date (Required for initial stock)</label>
+                        <input type="date" name="expiry_date" id="new-prod-expiry" class="form-control">
                     </div>
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-                    <button type="submit" class="btn btn-primary">Add Product</button>
+                    <button type="submit" class="btn btn-primary">Create Product</button>
                 </div>
             </form>
         </div>
     </div>
 </div>
+
+<!-- Reset Stock Modal -->
+<div class="modal fade" id="resetStockModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <form method="POST" action="{{ url_for('admin_stock_reset') }}">
+                <div class="modal-header">
+                    <h5 class="modal-title h6 fw-bold text-danger">Reset All Stock to Zero</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="small text-muted mb-3">
+                        This sets Main Warehouse, Branch Warehouse, and Shop Floor stock to <strong>0</strong> for all products and clears transfers, batches, and inventory history. Users and products are preserved.
+                    </p>
+                    <label class="form-label">Type <code>RESET</code> to confirm</label>
+                    <input type="text" name="confirm_text" class="form-control" placeholder="RESET" required>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-danger">Reset All Stock</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    function openAddStockFor(productId) {
+        const sel = document.getElementById('add-stock-product-select');
+        if (sel) sel.value = String(productId);
+    }
+
+    const initStockInput = document.getElementById('new-prod-init-stock');
+    const expiryGroup = document.getElementById('new-prod-expiry-group');
+    const expiryInput = document.getElementById('new-prod-expiry');
+    if (initStockInput && expiryGroup && expiryInput) {
+        initStockInput.addEventListener('input', function() {
+            const val = parseInt(this.value) || 0;
+            if (val > 0) {
+                expiryGroup.style.display = 'block';
+                expiryInput.required = true;
+            } else {
+                expiryGroup.style.display = 'none';
+                expiryInput.required = false;
+                expiryInput.value = '';
+            }
+        });
+    }
+</script>
 {% endblock %}
