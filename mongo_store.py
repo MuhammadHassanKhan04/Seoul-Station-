@@ -49,11 +49,16 @@ def get_mongo_db():
         raise RuntimeError("MONGODB_URI is not configured.")
 
     if _MONGO_CLIENT is None:
-        _MONGO_CLIENT = MongoClient(
-            uri,
-            serverSelectionTimeoutMS=8000,
-            connectTimeoutMS=8000,
-        )
+        client_kwargs = {
+            'serverSelectionTimeoutMS': 8000,
+            'connectTimeoutMS': 8000,
+        }
+        try:
+            import certifi
+            client_kwargs['tlsCAFile'] = certifi.where()
+        except ImportError:
+            pass
+        _MONGO_CLIENT = MongoClient(uri, **client_kwargs)
     return _MONGO_CLIENT[_extract_db_name(uri)]
 
 

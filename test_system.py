@@ -6,6 +6,9 @@ invoice workflow, dispatcher isolation, and admin alert test against BOTH:
   2. MongoDB Backend (MongoStore via mongomock)
 """
 
+import os
+os.environ['SEOUL_STATION_TEST_MODE'] = '1'
+
 import json
 import datetime
 import traceback

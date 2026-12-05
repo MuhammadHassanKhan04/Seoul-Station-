@@ -23,9 +23,6 @@ app.secret_key = os.environ.get('SECRET_KEY', 'seoul-station-super-secret-key-20
 
 DB_PATH = database.DB_PATH
 
-# Ensure database schema/indexes and seed data exist on WSGI / serverless startup
-database.ensure_db_ready()
-
 
 # --- Store & Connection Helpers ---
 def get_db():

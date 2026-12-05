@@ -35,7 +35,8 @@ def _load_dotenv():
         pass
 
 
-_load_dotenv()
+if os.environ.get('SEOUL_STATION_TEST_MODE') != '1':
+    _load_dotenv()
 
 
 def _resolve_mongo_url():
@@ -48,15 +49,16 @@ def _resolve_mongo_url():
     ]
     raw = ''
     for key in candidates:
-        val = os.environ.get(key, '').strip()
+        val = os.environ.get(key, '').strip().strip('"').strip("'").strip()
         if val:
             raw = val
             break
 
     if not raw:
         for key, val in sorted(os.environ.items()):
-            if (key.endswith('_MONGODB_URI') or key.endswith('_MONGO_URI') or key.endswith('_MONGO_URL')) and val.strip():
-                raw = val.strip()
+            cleaned = val.strip().strip('"').strip("'").strip()
+            if (key.endswith('_MONGODB_URI') or key.endswith('_MONGO_URI') or key.endswith('_MONGO_URL')) and cleaned:
+                raw = cleaned
                 break
 
     if raw.startswith(('mongodb://', 'mongodb+srv://')):
@@ -75,15 +77,16 @@ def _resolve_database_url():
     ]
     raw = ''
     for key in candidates:
-        val = os.environ.get(key, '').strip()
+        val = os.environ.get(key, '').strip().strip('"').strip("'").strip()
         if val:
             raw = val
             break
 
     if not raw:
         for key, val in sorted(os.environ.items()):
-            if (key.endswith('_DATABASE_URL') or key.endswith('_POSTGRES_URL')) and val.strip():
-                raw = val.strip()
+            cleaned = val.strip().strip('"').strip("'").strip()
+            if (key.endswith('_DATABASE_URL') or key.endswith('_POSTGRES_URL')) and cleaned:
+                raw = cleaned
                 break
 
     if not raw:
