@@ -13,6 +13,31 @@ from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
 from werkzeug.security import generate_password_hash
 
 
+def _load_dotenv():
+    """Loads environment variables from a local .env file if present (without overriding existing env)."""
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env')
+    if not os.path.isfile(env_path):
+        return
+    try:
+        with open(env_path, 'r', encoding='utf-8') as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith('#') or '=' not in line:
+                    continue
+                k, v = line.split('=', 1)
+                k = k.strip()
+                v = v.strip()
+                if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
+                    v = v[1:-1]
+                if k:
+                    os.environ.setdefault(k, v)
+    except OSError:
+        pass
+
+
+_load_dotenv()
+
+
 def _resolve_mongo_url():
     """Finds MongoDB connection string across standard and Vercel Marketplace env var names."""
     candidates = [
@@ -87,14 +112,18 @@ USE_POSTGRES = (not USE_MONGO) and DATABASE_URL.startswith('postgresql://')
 USE_EXTERNAL_DB = USE_MONGO or USE_POSTGRES
 IS_VERCEL = bool(os.environ.get('VERCEL') or os.environ.get('VERCEL_ENV'))
 
+SQLITE_DB_PATH = (
+    os.path.join(tempfile.gettempdir(), 'seoul_station.db')
+    if IS_VERCEL
+    else os.path.join(os.path.dirname(os.path.abspath(__file__)), 'seoul_station.db')
+)
+
 if USE_MONGO:
     DB_PATH = MONGODB_URI
 elif USE_POSTGRES:
     DB_PATH = DATABASE_URL
-elif IS_VERCEL:
-    DB_PATH = os.path.join(tempfile.gettempdir(), 'seoul_station.db')
 else:
-    DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'seoul_station.db')
+    DB_PATH = SQLITE_DB_PATH
 
 SEED_CATEGORIES = [
     ('Ramen', 1),
@@ -235,7 +264,7 @@ def get_db():
         conn = psycopg2.connect(DATABASE_URL)
         return PgConnectionWrapper(conn)
 
-    conn = sqlite3.connect(DB_PATH, timeout=10)
+    conn = sqlite3.connect(SQLITE_DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("PRAGMA foreign_keys = ON")
@@ -426,7 +455,7 @@ def ensure_db_ready():
             _SCHEMA_READY = True
         return
 
-    needs_init = not os.path.exists(DB_PATH)
+    needs_init = not os.path.exists(SQLITE_DB_PATH)
     if not needs_init:
         try:
             conn = get_db()
