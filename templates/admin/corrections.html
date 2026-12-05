@@ -5,7 +5,7 @@
 {% block content %}
 <div class="mb-4">
     <h1 class="page-title">Stock Corrections</h1>
-    <p class="page-subtitle">Adjust stock quantities when physical counts differ from system records.</p>
+    <p class="page-subtitle">Adjust stock quantities when physical counts differ at Main or Branch Warehouse.</p>
 </div>
 
 <div class="row g-4">
@@ -19,7 +19,6 @@
                         <select name="location" id="corr-location-select" class="form-select" required>
                             <option value="main_warehouse">Main Warehouse</option>
                             <option value="branch_warehouse" selected>Branch Warehouse</option>
-                            <option value="floor">Shop Floor</option>
                         </select>
                     </div>
 
@@ -43,8 +42,7 @@
                                     data-category-name="{{ p.category_name }}"
                                     data-category-id="{{ p.category_id }}"
                                     data-stock-main="{{ p.main_stock }}"
-                                    data-stock-branch="{{ p.branch_stock }}"
-                                    data-stock-floor="{{ p.floor_stock }}">
+                                    data-stock-branch="{{ p.branch_stock }}">
                                 {{ p.name }} ({{ p.category_name }})
                             </option>
                             {% endfor %}

@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+
+{% block title %}Warehouse Manager{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="page-title">Main Warehouse Overview</h1>
+        <p class="page-subtitle">Dispatch stock from Main Warehouse to Branch Warehouse on behalf of Admin.</p>
+    </div>
+    <a href="{{ url_for('dispatcher_transfer') }}" class="btn btn-primary">Dispatch to Branch</a>
+</div>
+
+<div class="row g-3 mb-4">
+    <div class="col-6 col-lg-4">
+        <div class="card kpi-card">
+            <div class="kpi-label">Main Warehouse</div>
+            <div class="kpi-value">{{ total_main }}</div>
+            <div class="kpi-meta">Available units to dispatch</div>
+        </div>
+    </div>
+    <div class="col-6 col-lg-4">
+        <div class="card kpi-card">
+            <div class="kpi-label">Branch Warehouse</div>
+            <div class="kpi-value">{{ total_branch }}</div>
+            <div class="kpi-meta">Current branch stock</div>
+        </div>
+    </div>
+    <div class="col-12 col-lg-4">
+        <div class="card kpi-card">
+            <div class="kpi-label">Branch Low Stock</div>
+            <div class="kpi-value {% if low_branch %}text-danger{% endif %}">{{ low_branch|length }}</div>
+            <div class="kpi-meta">Products &le; 20 units at branch</div>
+        </div>
+    </div>
+</div>
+
+<!-- Warehouse Stock Table -->
+<div class="card mb-4">
+    <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <span>Main &amp; Branch Stock</span>
+        <input type="text" id="table-search-input" class="form-control form-control-sm" style="max-width: 240px;" placeholder="Search product...">
+    </div>
+    <div class="card-body p-0">
+        <div class="table-responsive" style="max-height: 440px;">
+            <table class="table table-hover mb-0" id="searchable-table">
+                <thead>
+                    <tr>
+                        <th>Product</th>
+                        <th>Category</th>
+                        <th class="text-end">Main Warehouse</th>
+                        <th class="text-end">Branch Warehouse</th>
+                        <th class="text-end">Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for p in products %}
+                    <tr class="{% if p.branch_stock <= p.low_stock_threshold %}low-stock-row{% endif %}">
+                        <td class="fw-medium product-name-cell">{{ p.name }}</td>
+                        <td><span class="pill pill-neutral">{{ p.category_name }}</span></td>
+                        <td class="text-end tabular-nums fw-semibold">{{ p.main_stock }}</td>
+                        <td class="text-end tabular-nums">
+                            {% if p.branch_stock <= p.low_stock_threshold %}
+                            <span class="pill pill-danger">{{ p.branch_stock }}</span>
+                            {% else %}
+                            {{ p.branch_stock }}
+                            {% endif %}
+                        </td>
+                        <td class="text-end">
+                            <a href="{{ url_for('dispatcher_transfer') }}?product_id={{ p.id }}" class="btn btn-sm btn-outline-secondary py-1 px-2">Dispatch</a>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<!-- Recent Dispatches -->
+<div class="card">
+    <div class="card-header">Recent Dispatches</div>
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table table-hover mb-0">
+                <thead>
+                    <tr>
+                        <th>Date</th>
+                        <th>Invoice #</th>
+                        <th>Product</th>
+                        <th class="text-end">Qty</th>
+                        <th>Status</th>
+                        <th class="text-end">Invoice</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for t in recent_transfers %}
+                    <tr>
+                        <td class="small text-muted tabular-nums">{{ t.created_at[:16] }}</td>
+                        <td class="small fw-semibold tabular-nums">{{ t.invoice_number or ('TR-' ~ t.id) }}</td>
+                        <td class="fw-medium">{{ t.product_name }}</td>
+                        <td class="text-end tabular-nums fw-semibold">{{ t.quantity }}</td>
+                        <td>
+                            {% if t.status == 'pending' %}
+                            <span class="pill pill-warning">Pending</span>
+                            {% elif t.status == 'received' %}
+                            <span class="pill pill-success">Received</span>
+                            {% else %}
+                            <span class="pill pill-danger">Not Received</span>
+                            {% endif %}
+                        </td>
+                        <td class="text-end">
+                            <a href="{{ url_for('view_invoice', inv_type='transfer', record_id=t.id) }}" class="btn btn-sm btn-outline-secondary py-0 px-2">View</a>
+                        </td>
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="6" class="text-center py-4 text-muted">No dispatches yet.</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}

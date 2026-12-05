@@ -5,11 +5,11 @@
 {% block content %}
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
     <div>
-        <h1 class="page-title">Products &amp; Stock</h1>
-        <p class="page-subtitle">View Main, Branch, and Floor stock levels, add new stock with expiry dates, or manage catalog.</p>
+        <h1 class="page-title">Products &amp; Main Stock</h1>
+        <p class="page-subtitle">Manage Main &amp; Branch warehouse stock, unit prices, expiry dates, and purchase invoices.</p>
     </div>
     <div class="d-flex flex-wrap gap-2">
-        <button class="btn btn-outline-danger" data-bs-toggle="modal" data-bs-target="#resetStockModal">Reset All to 0</button>
+        <a href="{{ url_for('admin_export_csv', dataset='products') }}" class="btn btn-outline-secondary">Download CSV</a>
         <button class="btn btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#addProductModal">New Product</button>
         <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addStockModal">Add Main Stock</button>
     </div>
@@ -48,7 +48,7 @@
 </div>
 
 <!-- Products Table -->
-<div class="card">
+<div class="card mb-4">
     <div class="card-body p-0">
         <div class="table-responsive">
             <table class="table table-hover mb-0" id="searchable-table">
@@ -57,20 +57,21 @@
                         <th>#</th>
                         <th>Product</th>
                         <th>Category</th>
-                        <th class="text-end">Main Warehouse</th>
-                        <th class="text-end">Branch</th>
-                        <th class="text-end">Floor</th>
+                        <th class="text-end">Main Stock</th>
+                        <th class="text-end">Branch Stock</th>
+                        <th class="text-end">Purchase/pc</th>
+                        <th class="text-end">Sell/pc</th>
                         <th>Next Expiry</th>
                         <th class="text-end">Actions</th>
                     </tr>
                 </thead>
                 <tbody>
                     {% for p in products %}
-                    <tr class="{% if p.branch_stock <= p.low_stock_threshold %}low-stock-row{% endif %}">
+                    <tr class="{% if p.branch_stock <= p.low_stock_threshold %}low-stock-row{% endif %}" data-product-row="{{ p.id }}">
                         <td class="text-muted tabular-nums">{{ loop.index }}</td>
                         <td class="fw-medium product-name-cell">{{ p.name }}</td>
                         <td><span class="pill pill-neutral">{{ p.category_name }}</span></td>
-                        <td class="text-end tabular-nums fw-semibold">{{ p.main_stock }}</td>
+                        <td class="text-end tabular-nums fw-semibold main-stock-cell">{{ p.main_stock }}</td>
                         <td class="text-end tabular-nums">
                             {% if p.branch_stock <= p.low_stock_threshold %}
                             <span class="pill pill-danger">{{ p.branch_stock }}</span>
@@ -78,9 +79,10 @@
                             <span class="fw-semibold">{{ p.branch_stock }}</span>
                             {% endif %}
                         </td>
-                        <td class="text-end tabular-nums text-muted">{{ p.floor_stock }}</td>
+                        <td class="text-end tabular-nums text-muted">{{ "%.2f"|format(p.purchase_price or 0) }}</td>
+                        <td class="text-end tabular-nums text-muted">{{ "%.2f"|format(p.sell_price or 0) }}</td>
                         <td class="small tabular-nums">
-                            {% if p.next_expiry and (p.main_stock + p.branch_stock + p.floor_stock) > 0 %}
+                            {% if p.next_expiry and (p.main_stock + p.branch_stock) > 0 %}
                                 {% if p.next_expiry <= expiring_cutoff %}
                                 <span class="pill pill-danger">{{ p.next_expiry }}</span>
                                 {% else %}
@@ -93,13 +95,13 @@
                         <td class="text-end">
                             <div class="d-inline-flex gap-1">
                                 <button class="btn btn-sm btn-primary py-1 px-2"
-                                        onclick="openAddStockFor({{ p.id }})"
+                                        onclick="openAddStockFor({{ p.id }}, {{ p.purchase_price or 0 }}, {{ p.sell_price or 0 }})"
                                         data-bs-toggle="modal"
                                         data-bs-target="#addStockModal">
                                     + Stock
                                 </button>
                                 <button class="btn btn-sm btn-outline-secondary py-1 px-2" data-bs-toggle="modal" data-bs-target="#editProductModal{{ p.id }}">Edit</button>
-                                <form method="POST" action="{{ url_for('admin_product_delete', product_id=p.id) }}" onsubmit="return confirm('Archive {{ p.name }}?');">
+                                <form method="POST" action="{{ url_for('admin_product_delete', product_id=p.id) }}" onsubmit="return confirm('Archive {{ p.name }}? History will be preserved.');">
                                     <button type="submit" class="btn btn-sm btn-outline-danger py-1 px-2">Archive</button>
                                 </form>
                             </div>
@@ -125,6 +127,16 @@
                                                         {% endfor %}
                                                     </select>
                                                 </div>
+                                                <div class="row g-2 mb-3">
+                                                    <div class="col-6">
+                                                        <label class="form-label">Purchase Price / pc</label>
+                                                        <input type="number" step="0.01" min="0" name="purchase_price" class="form-control" value="{{ "%.2f"|format(p.purchase_price or 0) }}">
+                                                    </div>
+                                                    <div class="col-6">
+                                                        <label class="form-label">Sell Price / pc</label>
+                                                        <input type="number" step="0.01" min="0" name="sell_price" class="form-control" value="{{ "%.2f"|format(p.sell_price or 0) }}">
+                                                    </div>
+                                                </div>
                                                 <div class="mb-2">
                                                     <label class="form-label">Low Stock Threshold</label>
                                                     <input type="number" name="low_stock_threshold" class="form-control" value="{{ p.low_stock_threshold }}" min="1" required>
@@ -142,7 +154,53 @@
                     </tr>
                     {% else %}
                     <tr>
-                        <td colspan="8" class="text-center py-4 text-muted">No products found.</td>
+                        <td colspan="9" class="text-center py-4 text-muted">No products found.</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<!-- Recent Main Stock-In Batches + Purchase Invoices -->
+<div class="card">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span>Recent Stock-In Batches &amp; Purchase Invoices</span>
+        <a href="{{ url_for('admin_export_csv', dataset='batches') }}" class="btn btn-sm btn-outline-secondary py-0 px-2">Export Batches CSV</a>
+    </div>
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table table-hover mb-0">
+                <thead>
+                    <tr>
+                        <th>Date</th>
+                        <th>Invoice #</th>
+                        <th>Product</th>
+                        <th class="text-end">Added</th>
+                        <th class="text-end">Remaining</th>
+                        <th>Expiry</th>
+                        <th class="text-end">Purchase/pc</th>
+                        <th class="text-end">Invoice</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for b in recent_batches %}
+                    <tr>
+                        <td class="small text-muted tabular-nums">{{ b.created_at[:16] }}</td>
+                        <td class="small fw-semibold tabular-nums">{{ b.invoice_number or ('PO-' ~ b.id) }}</td>
+                        <td class="fw-medium">{{ b.product_name }}</td>
+                        <td class="text-end tabular-nums">{{ b.quantity_added }}</td>
+                        <td class="text-end tabular-nums fw-semibold">{{ b.remaining_quantity }}</td>
+                        <td class="small tabular-nums">{{ b.expiry_date }}</td>
+                        <td class="text-end tabular-nums">{{ "%.2f"|format(b.purchase_price or 0) }}</td>
+                        <td class="text-end">
+                            <a href="{{ url_for('view_invoice', inv_type='batch', record_id=b.id) }}" class="btn btn-sm btn-outline-secondary py-0 px-2">Invoice</a>
+                        </td>
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="8" class="text-center py-4 text-muted">No stock-in batches added yet.</td>
                     </tr>
                     {% endfor %}
                 </tbody>
@@ -166,7 +224,11 @@
                         <select name="product_id" id="add-stock-product-select" class="form-select" required>
                             <option value="" disabled selected>Select product</option>
                             {% for p in products %}
-                            <option value="{{ p.id }}">{{ p.name }} ({{ p.category_name }}) &mdash; Main: {{ p.main_stock }}</option>
+                            <option value="{{ p.id }}"
+                                    data-purchase="{{ p.purchase_price or 0 }}"
+                                    data-sell="{{ p.sell_price or 0 }}">
+                                {{ p.name }} ({{ p.category_name }}) &mdash; Main: {{ p.main_stock }}
+                            </option>
                             {% endfor %}
                         </select>
                     </div>
@@ -180,6 +242,16 @@
                             <input type="date" name="expiry_date" class="form-control" required>
                         </div>
                     </div>
+                    <div class="row g-2 mb-3">
+                        <div class="col-6">
+                            <label class="form-label">Purchase Price / pc</label>
+                            <input type="number" step="0.01" min="0" name="purchase_price" id="add-stock-purchase" class="form-control" value="0">
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label">Sell Price / pc</label>
+                            <input type="number" step="0.01" min="0" name="sell_price" id="add-stock-sell" class="form-control" value="0">
+                        </div>
+                    </div>
                     <div class="mb-2">
                         <label class="form-label">Notes (Optional)</label>
                         <input type="text" name="notes" class="form-control" placeholder="e.g. Supplier shipment #12">
@@ -187,7 +259,7 @@
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-                    <button type="submit" class="btn btn-primary">Add Stock</button>
+                    <button type="submit" class="btn btn-primary">Add Stock &amp; Generate Invoice</button>
                 </div>
             </form>
         </div>
@@ -219,6 +291,16 @@
                     </div>
                     <div class="row g-2 mb-3">
                         <div class="col-6">
+                            <label class="form-label">Purchase Price / pc</label>
+                            <input type="number" step="0.01" min="0" name="purchase_price" class="form-control" value="0" required>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label">Sell Price / pc</label>
+                            <input type="number" step="0.01" min="0" name="sell_price" class="form-control" value="0" required>
+                        </div>
+                    </div>
+                    <div class="row g-2 mb-3">
+                        <div class="col-6">
                             <label class="form-label">Low Stock Alert</label>
                             <input type="number" name="low_stock_threshold" class="form-control" value="20" min="1" required>
                         </div>
@@ -240,38 +322,27 @@
         </div>
     </div>
 </div>
-
-<!-- Reset Stock Modal -->
-<div class="modal fade" id="resetStockModal" tabindex="-1">
-    <div class="modal-dialog">
-        <div class="modal-content">
-            <form method="POST" action="{{ url_for('admin_stock_reset') }}">
-                <div class="modal-header">
-                    <h5 class="modal-title h6 fw-bold text-danger">Reset All Stock to Zero</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-                </div>
-                <div class="modal-body">
-                    <p class="small text-muted mb-3">
-                        This sets Main Warehouse, Branch Warehouse, and Shop Floor stock to <strong>0</strong> for all products and clears transfers, batches, and inventory history. Users and products are preserved.
-                    </p>
-                    <label class="form-label">Type <code>RESET</code> to confirm</label>
-                    <input type="text" name="confirm_text" class="form-control" placeholder="RESET" required>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-                    <button type="submit" class="btn btn-danger">Reset All Stock</button>
-                </div>
-            </form>
-        </div>
-    </div>
-</div>
 {% endblock %}
 
 {% block scripts %}
 <script>
-    function openAddStockFor(productId) {
+    function openAddStockFor(productId, purchasePrice, sellPrice) {
         const sel = document.getElementById('add-stock-product-select');
+        const pInput = document.getElementById('add-stock-purchase');
+        const sInput = document.getElementById('add-stock-sell');
         if (sel) sel.value = String(productId);
+        if (pInput) pInput.value = Number(purchasePrice || 0).toFixed(2);
+        if (sInput) sInput.value = Number(sellPrice || 0).toFixed(2);
+    }
+
+    const addStockSel = document.getElementById('add-stock-product-select');
+    if (addStockSel) {
+        addStockSel.addEventListener('change', function() {
+            const opt = this.selectedOptions[0];
+            if (!opt) return;
+            document.getElementById('add-stock-purchase').value = Number(opt.dataset.purchase || 0).toFixed(2);
+            document.getElementById('add-stock-sell').value = Number(opt.dataset.sell || 0).toFixed(2);
+        });
     }
 
     const initStockInput = document.getElementById('new-prod-init-stock');

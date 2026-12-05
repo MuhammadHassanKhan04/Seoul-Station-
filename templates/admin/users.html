@@ -6,7 +6,7 @@
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
     <div>
         <h1 class="page-title">User Access Control</h1>
-        <p class="page-subtitle">Only accounts created here can sign in. Staff accounts cannot access admin pages.</p>
+        <p class="page-subtitle">Create Admin, Warehouse Manager (Main &rarr; Branch dispatch), and Branch Staff accounts.</p>
     </div>
     <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addUserModal">New User</button>
 </div>
@@ -39,8 +39,10 @@
                         <td>
                             {% if u.role == 'admin' %}
                             <span class="pill pill-dark">Admin</span>
+                            {% elif u.role == 'dispatcher' %}
+                            <span class="pill pill-blue">Warehouse Manager</span>
                             {% else %}
-                            <span class="pill pill-blue">Staff</span>
+                            <span class="pill pill-neutral">Branch Staff</span>
                             {% endif %}
                         </td>
                         <td>
@@ -55,16 +57,13 @@
                             {% if u.id != session.user_id %}
                             <div class="d-inline-flex gap-1">
                                 <form method="POST" action="{{ url_for('admin_user_toggle', user_id=u.id) }}">
-                                    <button type="submit" class="btn btn-sm btn-outline-secondary py-1 px-2" title="Toggle status">
+                                    <button type="submit" class="btn btn-sm btn-outline-secondary py-1 px-2">
                                         {{ 'Deactivate' if u.is_active else 'Activate' }}
                                     </button>
                                 </form>
                                 <button class="btn btn-sm btn-outline-secondary py-1 px-2" data-bs-toggle="modal" data-bs-target="#editUserModal{{ u.id }}">
-                                    Password
+                                    Edit
                                 </button>
-                                <form method="POST" action="{{ url_for('admin_user_delete', user_id=u.id) }}" onsubmit="return confirm('Remove user {{ u.name }}?');">
-                                    <button type="submit" class="btn btn-sm btn-outline-danger py-1 px-2">Delete</button>
-                                </form>
                             </div>
 
                             <div class="modal fade text-start" id="editUserModal{{ u.id }}" tabindex="-1">
@@ -72,7 +71,7 @@
                                     <div class="modal-content">
                                         <form method="POST" action="{{ url_for('admin_user_edit', user_id=u.id) }}">
                                             <div class="modal-header">
-                                                <h5 class="modal-title h6 fw-bold">Reset Password &mdash; {{ u.name }}</h5>
+                                                <h5 class="modal-title h6 fw-bold">Edit User &mdash; {{ u.name }}</h5>
                                                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                                             </div>
                                             <div class="modal-body">
@@ -80,14 +79,22 @@
                                                     <label class="form-label">Email</label>
                                                     <input type="text" class="form-control" value="{{ u.email }}" readonly>
                                                 </div>
+                                                <div class="mb-3">
+                                                    <label class="form-label">Role</label>
+                                                    <select name="role" class="form-select">
+                                                        <option value="user" {% if u.role == 'user' %}selected{% endif %}>Branch Staff (Receive &amp; Sold)</option>
+                                                        <option value="dispatcher" {% if u.role == 'dispatcher' %}selected{% endif %}>Warehouse Manager (Main &rarr; Branch Dispatch Only)</option>
+                                                        <option value="admin" {% if u.role == 'admin' %}selected{% endif %}>Admin (Full Access)</option>
+                                                    </select>
+                                                </div>
                                                 <div class="mb-2">
-                                                    <label class="form-label">New Password</label>
-                                                    <input type="password" name="new_password" class="form-control" placeholder="Enter new password" required>
+                                                    <label class="form-label">New Password (leave blank to keep current)</label>
+                                                    <input type="password" name="new_password" class="form-control" placeholder="Optional new password">
                                                 </div>
                                             </div>
                                             <div class="modal-footer">
                                                 <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-                                                <button type="submit" class="btn btn-primary">Update Password</button>
+                                                <button type="submit" class="btn btn-primary">Save Changes</button>
                                             </div>
                                         </form>
                                     </div>
@@ -117,11 +124,11 @@
                 <div class="modal-body">
                     <div class="mb-3">
                         <label class="form-label">Full Name</label>
-                        <input type="text" name="name" class="form-control" placeholder="Branch Manager" required>
+                        <input type="text" name="name" class="form-control" placeholder="e.g. Ali Manager" required>
                     </div>
                     <div class="mb-3">
                         <label class="form-label">Email</label>
-                        <input type="email" name="email" class="form-control" placeholder="staff@seoulstation.com" required>
+                        <input type="email" name="email" class="form-control" placeholder="user@seoulstation.com" required>
                     </div>
                     <div class="mb-3">
                         <label class="form-label">Password</label>
@@ -130,8 +137,9 @@
                     <div class="mb-2">
                         <label class="form-label">Role</label>
                         <select name="role" class="form-select">
-                            <option value="user" selected>Staff (Branch &amp; Floor only)</option>
-                            <option value="admin">Admin (Full access)</option>
+                            <option value="user" selected>Branch Staff (Receive &amp; Daily Sold)</option>
+                            <option value="dispatcher">Warehouse Manager (Main &rarr; Branch Dispatch Only)</option>
+                            <option value="admin">Admin (Full Access)</option>
                         </select>
                     </div>
                 </div>

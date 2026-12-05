@@ -3,35 +3,21 @@
 {% block title %}Transfers{% endblock %}
 
 {% block content %}
-<div class="mb-4">
-    <h1 class="page-title">Stock Transfers</h1>
-    <p class="page-subtitle">Dispatch units from Main Warehouse to Branch Warehouse, or Branch Warehouse to Shop Floor.</p>
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="page-title">Dispatch to Branch Warehouse</h1>
+        <p class="page-subtitle">Transfer units directly from Main Warehouse to Branch Warehouse with automatic invoices.</p>
+    </div>
+    <a href="{{ url_for('admin_export_csv', dataset='transfers') }}" class="btn btn-outline-secondary">Download Transfers CSV</a>
 </div>
 
 <div class="row g-4">
     <!-- Dispatch Form -->
     <div class="col-lg-4">
         <div class="card">
-            <div class="card-header">Dispatch Stock</div>
+            <div class="card-header">Main Warehouse &rarr; Branch Warehouse</div>
             <div class="card-body">
-                <form method="POST" action="{{ url_for('admin_transfer') }}">
-                    <div class="row g-2 mb-3">
-                        <div class="col-6">
-                            <label class="form-label">From</label>
-                            <select name="from_location" id="from-location-select" class="form-select" required>
-                                <option value="main_warehouse" selected>Main Warehouse</option>
-                                <option value="branch_warehouse">Branch Warehouse</option>
-                            </select>
-                        </div>
-                        <div class="col-6">
-                            <label class="form-label">To</label>
-                            <select name="to_location" id="to-location-select" class="form-select" required>
-                                <option value="branch_warehouse" selected>Branch Warehouse</option>
-                                <option value="floor">Floor</option>
-                            </select>
-                        </div>
-                    </div>
-
+                <form method="POST" action="{{ url_for('admin_transfer') }}" class="ajax-dispatch-form">
                     <div class="row g-2 mb-3">
                         <div class="col-6">
                             <label class="form-label">Category Filter</label>
@@ -62,7 +48,6 @@
                                     data-category-id="{{ p.category_id }}"
                                     data-stock-main="{{ p.main_stock }}"
                                     data-stock-branch="{{ p.branch_stock }}"
-                                    data-stock-floor="{{ p.floor_stock }}"
                                     {% if request.args.get('product_id')|int == p.id %}selected{% endif %}>
                                 {{ p.name }} ({{ p.category_name }}) &mdash; {{ p.main_stock }} units
                             </option>
@@ -72,7 +57,7 @@
 
                     <div class="mb-3">
                         <label class="form-label">Quantity (Units)</label>
-                        <input type="number" name="quantity" id="transfer-quantity" class="form-control" placeholder="e.g. 25" min="1" required>
+                        <input type="number" name="quantity" id="transfer-quantity" class="form-control" placeholder="e.g. 500" min="1" required>
                     </div>
 
                     <div class="mb-3">
@@ -80,7 +65,7 @@
                         <input type="text" name="notes" class="form-control" placeholder="e.g. Morning restock">
                     </div>
 
-                    <button type="submit" class="btn btn-primary w-100">Dispatch Stock</button>
+                    <button type="submit" class="btn btn-primary w-100">Dispatch to Branch</button>
                 </form>
             </div>
         </div>
@@ -95,15 +80,16 @@
             </div>
             <div class="card-body p-0">
                 <div class="table-responsive" style="max-height: 540px;">
-                    <table class="table table-hover mb-0">
+                    <table class="table table-hover mb-0" id="dispatch-history-table">
                         <thead>
                             <tr>
                                 <th>Date</th>
+                                <th>Invoice #</th>
                                 <th>Product</th>
-                                <th>Route</th>
-                                <th>Units</th>
+                                <th class="text-end">Units</th>
                                 <th>Status</th>
                                 <th>Feedback</th>
+                                <th class="text-end">Invoice</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -113,14 +99,12 @@
                                     <div>{{ t.created_at[:16] }}</div>
                                     <div>{{ t.creator_name }}</div>
                                 </td>
+                                <td class="small fw-semibold tabular-nums">{{ t.invoice_number or ('TR-' ~ t.id) }}</td>
                                 <td>
                                     <div class="fw-medium">{{ t.product_name }}</div>
                                     <div class="small text-muted">{{ t.category_name }}</div>
                                 </td>
-                                <td class="small text-muted">
-                                    {{ t.from_location.replace('_', ' ')|title }} &rarr; {{ t.to_location.replace('_', ' ')|title }}
-                                </td>
-                                <td class="fw-semibold tabular-nums">{{ t.quantity }}</td>
+                                <td class="text-end fw-semibold tabular-nums">{{ t.quantity }}</td>
                                 <td>
                                     {% if t.status == 'pending' %}
                                     <span class="pill pill-warning">Pending</span>
@@ -138,10 +122,13 @@
                                     <span class="text-muted">{{ t.notes or '-' }}</span>
                                     {% endif %}
                                 </td>
+                                <td class="text-end">
+                                    <a href="{{ url_for('view_invoice', inv_type='transfer', record_id=t.id) }}" class="btn btn-sm btn-outline-secondary py-0 px-2">View</a>
+                                </td>
                             </tr>
                             {% else %}
                             <tr>
-                                <td colspan="6" class="text-center py-4 text-muted">No transfers recorded yet.</td>
+                                <td colspan="7" class="text-center py-4 text-muted">No transfers recorded yet.</td>
                             </tr>
                             {% endfor %}
                         </tbody>

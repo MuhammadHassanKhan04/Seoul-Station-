@@ -5,7 +5,7 @@
 {% block content %}
 <div class="mb-4">
     <h1 class="page-title">Branch History</h1>
-    <p class="page-subtitle">Past daily inventories and delivery confirmations.</p>
+    <p class="page-subtitle">Past daily received, sold, and remaining stock records alongside delivery receipts.</p>
 </div>
 
 <!-- Filters -->
@@ -41,7 +41,7 @@
 <ul class="nav nav-tabs mb-3" id="userHistoryTabs" role="tablist">
     <li class="nav-item">
         <button class="nav-link active" id="user-inv-tab" data-bs-toggle="tab" data-bs-target="#user-inv-pane" type="button">
-            Daily Inventory ({{ inventory_records|length }})
+            Daily Stock &amp; Sales ({{ inventory_records|length }})
         </button>
     </li>
     <li class="nav-item">
@@ -63,11 +63,9 @@
                                 <th>Product</th>
                                 <th>Category</th>
                                 <th class="text-end">Opening</th>
-                                <th class="text-end">Day Recv</th>
+                                <th class="text-end">Received</th>
                                 <th class="text-end">Sold</th>
-                                <th class="text-end">Night Recv</th>
-                                <th class="text-end">Closing</th>
-                                <th>Notes</th>
+                                <th class="text-end">Remaining</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -77,9 +75,8 @@
                                 <td class="fw-medium">{{ inv.product_name }}</td>
                                 <td><span class="pill pill-neutral">{{ inv.category_name }}</span></td>
                                 <td class="text-end tabular-nums">{{ inv.opening_stock }}</td>
-                                <td class="text-end tabular-nums">{{ inv.day_received }}</td>
+                                <td class="text-end tabular-nums">{{ inv.day_received + inv.night_received }}</td>
                                 <td class="text-end tabular-nums text-danger">{{ inv.sold }}</td>
-                                <td class="text-end tabular-nums">{{ inv.night_received }}</td>
                                 <td class="text-end tabular-nums fw-bold">
                                     {% if inv.closing_stock <= 20 %}
                                     <span class="pill pill-danger">{{ inv.closing_stock }}</span>
@@ -87,11 +84,10 @@
                                     {{ inv.closing_stock }}
                                     {% endif %}
                                 </td>
-                                <td class="small text-muted">{{ inv.notes or '-' }}</td>
                             </tr>
                             {% else %}
                             <tr>
-                                <td colspan="9" class="text-center py-4 text-muted">No inventory records found.</td>
+                                <td colspan="7" class="text-center py-4 text-muted">No stock records found.</td>
                             </tr>
                             {% endfor %}
                         </tbody>
@@ -109,6 +105,7 @@
                         <thead>
                             <tr>
                                 <th>Date</th>
+                                <th>Invoice #</th>
                                 <th>Product</th>
                                 <th>Category</th>
                                 <th class="text-end">Qty</th>
@@ -120,6 +117,7 @@
                             {% for t in transfer_records %}
                             <tr>
                                 <td class="small text-muted tabular-nums">{{ t.received_at[:16] if t.received_at else t.created_at[:16] }}</td>
+                                <td class="small fw-semibold tabular-nums">{{ t.invoice_number or ('TR-' ~ t.id) }}</td>
                                 <td class="fw-medium">{{ t.product_name }}</td>
                                 <td><span class="pill pill-neutral">{{ t.category_name }}</span></td>
                                 <td class="text-end fw-semibold tabular-nums">{{ t.quantity }}</td>
@@ -136,7 +134,7 @@
                             </tr>
                             {% else %}
                             <tr>
-                                <td colspan="6" class="text-center py-4 text-muted">No delivery records found.</td>
+                                <td colspan="7" class="text-center py-4 text-muted">No delivery records found.</td>
                             </tr>
                             {% endfor %}
                         </tbody>

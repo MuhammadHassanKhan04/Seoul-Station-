@@ -5,7 +5,7 @@
 {% block content %}
 <div class="mb-4">
     <h1 class="page-title">Receive Deliveries</h1>
-    <p class="page-subtitle">Confirm incoming shipments from Main Warehouse or report missing items to Admin.</p>
+    <p class="page-subtitle">Confirm incoming shipments from Main Warehouse. Confirmed units auto-add to today's Received column.</p>
 </div>
 
 <!-- Pending Deliveries -->
@@ -13,39 +13,37 @@
     <div class="card-header d-flex justify-content-between align-items-center">
         <span>Pending Deliveries</span>
         {% if pending_transfers %}
-        <span class="pill pill-blue">{{ pending_transfers|length }} awaiting confirmation</span>
+        <span class="pill pill-blue" id="pending-page-badge">{{ pending_transfers|length }} awaiting confirmation</span>
         {% else %}
-        <span class="pill pill-neutral">0 pending</span>
+        <span class="pill pill-neutral" id="pending-page-badge">0 pending</span>
         {% endif %}
     </div>
     <div class="card-body p-0">
         <div class="table-responsive">
-            <table class="table table-hover align-middle mb-0">
+            <table class="table table-hover align-middle mb-0" id="pending-receive-table">
                 <thead>
                     <tr>
                         <th>Date</th>
+                        <th>Invoice #</th>
                         <th>Product</th>
                         <th>Category</th>
-                        <th>Units</th>
-                        <th>Route</th>
+                        <th class="text-end">Units</th>
                         <th>Notes</th>
                         <th class="text-end">Action</th>
                     </tr>
                 </thead>
                 <tbody>
                     {% for t in pending_transfers %}
-                    <tr>
+                    <tr id="receive-row-{{ t.id }}">
                         <td class="small text-muted tabular-nums">{{ t.created_at[:16] }}</td>
+                        <td class="small fw-semibold tabular-nums">{{ t.invoice_number or ('TR-' ~ t.id) }}</td>
                         <td class="fw-medium">{{ t.product_name }}</td>
                         <td><span class="pill pill-neutral">{{ t.category_name }}</span></td>
-                        <td class="fw-semibold tabular-nums">{{ t.quantity }}</td>
-                        <td class="small text-muted">
-                            {{ t.from_location.replace('_', ' ')|title }} &rarr; {{ t.to_location.replace('_', ' ')|title }}
-                        </td>
+                        <td class="text-end fw-semibold tabular-nums">{{ t.quantity }}</td>
                         <td class="small text-muted">{{ t.notes or '-' }}</td>
                         <td class="text-end">
                             <div class="d-inline-flex gap-1">
-                                <form method="POST" action="{{ url_for('receive_action', transfer_id=t.id) }}" onsubmit="return confirm('Confirm receipt of {{ t.quantity }} units of {{ t.product_name }}?');">
+                                <form method="POST" action="{{ url_for('receive_action', transfer_id=t.id) }}" class="ajax-receive-form" data-transfer-id="{{ t.id }}">
                                     <input type="hidden" name="action" value="received">
                                     <button type="submit" class="btn btn-sm btn-primary py-1 px-2">Received</button>
                                 </form>
@@ -57,7 +55,7 @@
                             <div class="modal fade text-start" id="notReceivedModal{{ t.id }}" tabindex="-1">
                                 <div class="modal-dialog">
                                     <div class="modal-content">
-                                        <form method="POST" action="{{ url_for('receive_action', transfer_id=t.id) }}">
+                                        <form method="POST" action="{{ url_for('receive_action', transfer_id=t.id) }}" class="ajax-receive-form" data-transfer-id="{{ t.id }}">
                                             <input type="hidden" name="action" value="not_received">
                                             <div class="modal-header">
                                                 <h5 class="modal-title h6 fw-bold">Report Not Received &mdash; {{ t.product_name }}</h5>
@@ -65,11 +63,11 @@
                                             </div>
                                             <div class="modal-body">
                                                 <p class="small text-muted mb-3">
-                                                    Reporting <strong>{{ t.quantity }} units</strong> as not received will notify the Admin immediately.
+                                                    Reporting <strong>{{ t.quantity }} units</strong> as not received notifies Admin immediately and restores Main stock.
                                                 </p>
                                                 <div class="mb-2">
                                                     <label class="form-label">Message for Admin</label>
-                                                    <textarea name="notes" class="form-control" rows="3" placeholder="Explain what happened (e.g. item missing from delivery, damaged box)..." required></textarea>
+                                                    <textarea name="notes" class="form-control" rows="3" placeholder="Explain what happened..." required></textarea>
                                                 </div>
                                             </div>
                                             <div class="modal-footer">
@@ -105,6 +103,7 @@
                 <thead>
                     <tr>
                         <th>Date</th>
+                        <th>Invoice #</th>
                         <th>Product</th>
                         <th>Category</th>
                         <th class="text-end">Units</th>
@@ -116,6 +115,7 @@
                     {% for p in past_transfers %}
                     <tr>
                         <td class="small text-muted tabular-nums">{{ p.received_at[:16] if p.received_at else p.created_at[:16] }}</td>
+                        <td class="small fw-semibold tabular-nums">{{ p.invoice_number or ('TR-' ~ p.id) }}</td>
                         <td class="fw-medium">{{ p.product_name }}</td>
                         <td><span class="pill pill-neutral">{{ p.category_name }}</span></td>
                         <td class="text-end fw-semibold tabular-nums">{{ p.quantity }}</td>
@@ -130,7 +130,7 @@
                     </tr>
                     {% else %}
                     <tr>
-                        <td colspan="6" class="text-center py-4 text-muted">No past deliveries recorded.</td>
+                        <td colspan="7" class="text-center py-4 text-muted">No past deliveries recorded.</td>
                     </tr>
                     {% endfor %}
                 </tbody>

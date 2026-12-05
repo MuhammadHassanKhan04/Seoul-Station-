@@ -1,7 +1,28 @@
 /**
- * Seoul Station Stock Management - Frontend Script
+ * Seoul Station Stock Management - Frontend Script (Smooth AJAX + Live Sync)
  */
 
+function showToast(message, type = 'success') {
+    const container = document.getElementById('ss-toast-container');
+    if (!container) return;
+
+    const el = document.createElement('div');
+    const bgClass = type === 'danger' ? 'text-bg-danger' : (type === 'warning' ? 'text-bg-warning' : 'text-bg-dark');
+    el.className = `toast align-items-center ${bgClass} border-0`;
+    el.setAttribute('role', 'alert');
+    el.innerHTML = `
+        <div class="d-flex">
+            <div class="toast-body small fw-medium">${message}</div>
+            <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
+        </div>
+    `;
+    container.appendChild(el);
+    const toast = new bootstrap.Toast(el, { delay: 3500 });
+    toast.show();
+    el.addEventListener('hidden.bs.toast', () => el.remove());
+}
+
+// --- Admin Daily Sheet auto-calculation ---
 function calculateRowClosing(row) {
     const opening = parseInt(row.querySelector('.inv-opening').value) || 0;
     const dayReceived = parseInt(row.querySelector('.inv-day-received').value) || 0;
@@ -48,6 +69,91 @@ function saveDailyInventory(formId) {
     form.submit();
 }
 
+// --- Staff Branch Stock & Sold auto-calculation + Smooth AJAX Save ---
+function updateStaffRowRemaining(row) {
+    const opening = parseInt(row.dataset.opening) || 0;
+    const received = parseInt(row.dataset.received) || 0;
+    const soldInput = row.querySelector('.staff-sold-input');
+    const sold = parseInt(soldInput ? soldInput.value : 0) || 0;
+    const threshold = parseInt(row.dataset.threshold) || 20;
+    const remaining = opening + received - sold;
+
+    const cell = row.querySelector('.staff-remaining-cell');
+    if (cell) {
+        if (remaining <= threshold) {
+            cell.innerHTML = `<span class="pill pill-danger">${remaining}</span>`;
+            row.classList.add('low-stock-row');
+        } else {
+            cell.textContent = remaining;
+            row.classList.remove('low-stock-row');
+        }
+    }
+    updateTotalSoldKPI();
+}
+
+function updateTotalSoldKPI() {
+    const kpi = document.getElementById('kpi-sold-today');
+    if (!kpi) return;
+    let total = 0;
+    document.querySelectorAll('.staff-sold-input').forEach(inp => {
+        total += parseInt(inp.value) || 0;
+    });
+    kpi.textContent = total;
+}
+
+async function submitStaffSoldPayload(items, btn) {
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/user/sold/save', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest'
+            },
+            body: JSON.stringify({ items })
+        });
+        const data = await res.json();
+        if (data.ok) {
+            showToast(data.message, 'success');
+        } else {
+            showToast(data.error || 'Failed to save sold counts.', 'danger');
+        }
+    } catch (err) {
+        showToast('Network error saving sold counts.', 'danger');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+function saveSingleStaffSold(productId, btn) {
+    const row = document.querySelector(`.staff-stock-row[data-product-id="${productId}"]`);
+    if (!row) return;
+    const sold = parseInt(row.querySelector('.staff-sold-input').value) || 0;
+    submitStaffSoldPayload([{ product_id: productId, sold }], btn);
+}
+
+function saveAllStaffSold() {
+    const items = [];
+    document.querySelectorAll('.staff-stock-row').forEach(row => {
+        const productId = parseInt(row.dataset.productId);
+        const sold = parseInt(row.querySelector('.staff-sold-input').value) || 0;
+        items.push({ product_id: productId, sold });
+    });
+    submitStaffSoldPayload(items, null);
+}
+
+function openShortAlertModal(productId, productName, remainingQty) {
+    const form = document.getElementById('short-alert-form');
+    const nameEl = document.getElementById('short-alert-prod-name');
+    const qtyEl = document.getElementById('short-alert-qty');
+    const noteEl = document.getElementById('short-alert-note');
+    if (form) form.action = `/user/short-alert/${productId}`;
+    if (nameEl) nameEl.textContent = productName;
+    if (qtyEl) qtyEl.textContent = remainingQty;
+    if (noteEl) noteEl.value = '';
+}
+
+// --- Table Search & Category Filters (Non-conflicting) ---
 function applyTableRowVisibility(table) {
     if (!table) return;
     const rows = table.querySelectorAll('tbody tr');
@@ -63,8 +169,8 @@ function setupTableSearch(searchInputId, tableId) {
     const table = document.getElementById(tableId);
     if (!searchInput || !table) return;
 
-    const runSearch = () => {
-        const term = searchInput.value.trim().toLowerCase();
+    searchInput.addEventListener('input', function() {
+        const term = this.value.trim().toLowerCase();
         const rows = table.querySelectorAll('tbody tr');
         rows.forEach(row => {
             const nameCell = row.querySelector('.product-name-cell');
@@ -72,9 +178,7 @@ function setupTableSearch(searchInputId, tableId) {
             row.dataset.searchHidden = (!term || text.includes(term)) ? '0' : '1';
         });
         applyTableRowVisibility(table);
-    };
-
-    searchInput.addEventListener('input', runSearch);
+    });
 }
 
 function setupCategoryFilter(containerClass, itemClass) {
@@ -105,23 +209,217 @@ function setupCategoryFilter(containerClass, itemClass) {
 }
 
 document.addEventListener('DOMContentLoaded', function() {
-    // 1. Inventory auto-calculation
+    // 1. Admin daily inventory sheet
     document.querySelectorAll('.inventory-row').forEach(row => {
         ['.inv-day-received', '.inv-sold', '.inv-night-received'].forEach(selector => {
             const el = row.querySelector(selector);
-            if (el) {
-                el.addEventListener('input', () => calculateRowClosing(row));
-            }
+            if (el) el.addEventListener('input', () => calculateRowClosing(row));
         });
         calculateRowClosing(row);
     });
 
-    // 2. Transfer form logic (Admin & Staff) - cross-browser reliable option rebuilding + exact stock display
+    // 2. Staff live remaining stock calculation
+    document.querySelectorAll('.staff-stock-row').forEach(row => {
+        const inp = row.querySelector('.staff-sold-input');
+        if (inp) {
+            inp.addEventListener('input', () => updateStaffRowRemaining(row));
+        }
+    });
+
+    // 3. Short Alert smooth AJAX submit
+    const shortAlertForm = document.getElementById('short-alert-form');
+    if (shortAlertForm) {
+        shortAlertForm.addEventListener('submit', async function(e) {
+            e.preventDefault();
+            const btn = this.querySelector('button[type="submit"]');
+            if (btn) btn.disabled = true;
+            try {
+                const res = await fetch(this.action, {
+                    method: 'POST',
+                    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                    body: new FormData(this)
+                });
+                const data = await res.json();
+                const modalEl = document.getElementById('shortAlertModal');
+                const modal = bootstrap.Modal.getInstance(modalEl);
+                if (modal) modal.hide();
+                if (data.ok) {
+                    showToast(data.message, 'success');
+                } else {
+                    showToast(data.error || 'Error sending alert', 'danger');
+                }
+            } catch (err) {
+                showToast('Network error sending alert.', 'danger');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        });
+    }
+
+    // 4. Smooth AJAX Receive / Not Received forms
+    document.querySelectorAll('.ajax-receive-form').forEach(form => {
+        form.addEventListener('submit', async function(e) {
+            e.preventDefault();
+            const tid = this.dataset.transferId;
+            const actionVal = (this.querySelector('input[name="action"]') || {}).value;
+            if (actionVal === 'received' && !confirm('Confirm physical receipt of this shipment?')) {
+                return;
+            }
+            const btn = this.querySelector('button[type="submit"]');
+            if (btn) btn.disabled = true;
+            try {
+                const res = await fetch(this.action, {
+                    method: 'POST',
+                    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                    body: new FormData(this)
+                });
+                const data = await res.json();
+                // Close modal if inside one
+                const modalEl = this.closest('.modal');
+                if (modalEl) {
+                    const m = bootstrap.Modal.getInstance(modalEl);
+                    if (m) m.hide();
+                }
+                if (data.ok) {
+                    showToast(data.message, 'success');
+                    const r1 = document.getElementById(`receive-row-${tid}`);
+                    if (r1) r1.remove();
+                    const r2 = document.getElementById(`banner-transfer-${tid}`);
+                    if (r2) r2.remove();
+                    // Update counters cleanly
+                    const navBadge = document.getElementById('nav-receive-badge');
+                    if (navBadge) {
+                        const nxt = Math.max(0, (parseInt(navBadge.textContent) || 1) - 1);
+                        navBadge.textContent = nxt;
+                        navBadge.classList.toggle('d-none', nxt === 0);
+                    }
+                    const kpiPending = document.getElementById('kpi-pending-count');
+                    if (kpiPending) {
+                        kpiPending.textContent = Math.max(0, (parseInt(kpiPending.textContent) || 1) - 1);
+                    }
+                    const bannerCnt = document.getElementById('pending-banner-count');
+                    if (bannerCnt) {
+                        const nxtB = Math.max(0, (parseInt(bannerCnt.textContent) || 1) - 1);
+                        bannerCnt.textContent = nxtB;
+                        if (nxtB === 0) {
+                            const bnr = document.getElementById('pending-deliveries-banner');
+                            if (bnr) bnr.remove();
+                        }
+                    }
+                } else {
+                    showToast(data.error || 'Action failed.', 'danger');
+                }
+            } catch (err) {
+                showToast('Network error confirming receipt.', 'danger');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        });
+    });
+
+    // 5. Smooth AJAX Alerts Dismiss / Mark Read
+    document.querySelectorAll('.ajax-dismiss-form').forEach(form => {
+        form.addEventListener('submit', async function(e) {
+            e.preventDefault();
+            try {
+                const res = await fetch(this.action, {
+                    method: 'POST',
+                    headers: { 'X-Requested-With': 'XMLHttpRequest' }
+                });
+                const data = await res.json();
+                if (data.ok) {
+                    const item = this.closest('.alert-item');
+                    if (item) {
+                        item.classList.remove('bg-light');
+                        item.style.borderLeft = '';
+                    }
+                    this.replaceWith(Object.assign(document.createElement('span'), {
+                        className: 'small text-muted',
+                        textContent: 'Done'
+                    }));
+                    const navBadge = document.getElementById('nav-alerts-badge');
+                    if (navBadge) {
+                        const nxt = Math.max(0, (parseInt(navBadge.textContent) || 1) - 1);
+                        navBadge.textContent = nxt;
+                        navBadge.classList.toggle('d-none', nxt === 0);
+                    }
+                }
+            } catch (err) {}
+        });
+    });
+
+    document.querySelectorAll('.ajax-alert-all-form').forEach(form => {
+        form.addEventListener('submit', async function(e) {
+            e.preventDefault();
+            try {
+                const res = await fetch(this.action, {
+                    method: 'POST',
+                    headers: { 'X-Requested-With': 'XMLHttpRequest' }
+                });
+                const data = await res.json();
+                if (data.ok) {
+                    showToast(data.message, 'success');
+                    document.querySelectorAll('.alert-item').forEach(item => {
+                        item.classList.remove('bg-light');
+                        item.style.borderLeft = '';
+                    });
+                    document.querySelectorAll('.ajax-dismiss-form').forEach(f => {
+                        f.replaceWith(Object.assign(document.createElement('span'), {
+                            className: 'small text-muted',
+                            textContent: 'Done'
+                        }));
+                    });
+                    const navBadge = document.getElementById('nav-alerts-badge');
+                    if (navBadge) {
+                        navBadge.textContent = '0';
+                        navBadge.classList.add('d-none');
+                    }
+                    this.remove();
+                }
+            } catch (err) {}
+        });
+    });
+
+    // 6. Smooth AJAX Email PDF Modal Form
+    document.querySelectorAll('.ajax-email-form').forEach(form => {
+        form.addEventListener('submit', async function(e) {
+            e.preventDefault();
+            const btn = this.querySelector('button[type="submit"]');
+            const origText = btn ? btn.textContent : '';
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = 'Sending...';
+            }
+            try {
+                const res = await fetch(this.action, {
+                    method: 'POST',
+                    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                    body: new FormData(this)
+                });
+                const data = await res.json();
+                if (data.ok) {
+                    const modalEl = this.closest('.modal');
+                    const m = modalEl ? bootstrap.Modal.getInstance(modalEl) : null;
+                    if (m) m.hide();
+                    showToast(data.message, 'success');
+                } else {
+                    showToast(data.error || 'Failed to send email.', 'danger');
+                }
+            } catch (err) {
+                showToast('Network error sending email.', 'danger');
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = origText;
+                }
+            }
+        });
+    });
+
+    // 7. Transfer Form Logic (Admin & Dispatcher: Main Warehouse -> Branch Warehouse ONLY)
     const transferCatFilter = document.getElementById('transfer-category-filter');
     const transferSearchInput = document.getElementById('transfer-product-search');
     const transferProductSelect = document.getElementById('transfer-product-select');
-    const fromLocationSelect = document.getElementById('from-location-select');
-    const toLocationSelect = document.getElementById('to-location-select');
     const availableStockBadge = document.getElementById('available-stock-badge');
 
     const cachedTransferOptions = transferProductSelect
@@ -132,41 +430,21 @@ document.addEventListener('DOMContentLoaded', function() {
             categoryId: o.dataset.categoryId || '',
             stockMain: parseInt(o.dataset.stockMain) || 0,
             stockBranch: parseInt(o.dataset.stockBranch) || 0,
-            stockFloor: parseInt(o.dataset.stockFloor) || 0,
             selected: o.selected
         }))
         : [];
 
-    function getSourceLocation() {
-        if (fromLocationSelect) return fromLocationSelect.value;
-        return transferProductSelect ? (transferProductSelect.dataset.defaultLocation || 'branch_warehouse') : 'branch_warehouse';
-    }
-
-    function getStockForLocation(item, loc) {
-        if (loc === 'main_warehouse') return item.stockMain;
-        if (loc === 'branch_warehouse') return item.stockBranch;
-        if (loc === 'floor') return item.stockFloor;
-        return 0;
-    }
-
     function updateStockBadge() {
         if (!transferProductSelect || !availableStockBadge) return;
         const opt = transferProductSelect.selectedOptions[0];
-        const fromLoc = getSourceLocation();
         const maxInput = document.getElementById('transfer-quantity');
 
         if (opt && opt.value) {
-            let stock = 0;
-            if (fromLoc === 'main_warehouse') stock = parseInt(opt.dataset.stockMain) || 0;
-            else if (fromLoc === 'branch_warehouse') stock = parseInt(opt.dataset.stockBranch) || 0;
-            else if (fromLoc === 'floor') stock = parseInt(opt.dataset.stockFloor) || 0;
-
-            availableStockBadge.textContent = `Available: ${stock} units`;
+            const stock = parseInt(opt.dataset.stockMain) || 0;
+            availableStockBadge.textContent = `Main Stock: ${stock} units`;
             availableStockBadge.className = stock > 0 ? 'pill pill-blue' : 'pill pill-danger';
             availableStockBadge.classList.remove('d-none');
-            if (maxInput) {
-                maxInput.max = stock;
-            }
+            if (maxInput) maxInput.max = stock;
         } else {
             availableStockBadge.classList.add('d-none');
             if (maxInput) maxInput.removeAttribute('max');
@@ -177,7 +455,6 @@ document.addEventListener('DOMContentLoaded', function() {
         if (!transferProductSelect) return;
         const catId = transferCatFilter ? transferCatFilter.value : '';
         const term = transferSearchInput ? transferSearchInput.value.trim().toLowerCase() : '';
-        const fromLoc = getSourceLocation();
         const currentVal = preserveSelection ? transferProductSelect.value : '';
 
         transferProductSelect.innerHTML = '';
@@ -194,14 +471,12 @@ document.addEventListener('DOMContentLoaded', function() {
             if (catId && item.categoryId !== catId) return;
             if (term && !item.name.toLowerCase().includes(term) && !item.categoryName.toLowerCase().includes(term)) return;
 
-            const stock = getStockForLocation(item, fromLoc);
             const opt = document.createElement('option');
             opt.value = item.value;
             opt.dataset.categoryId = item.categoryId;
             opt.dataset.stockMain = item.stockMain;
             opt.dataset.stockBranch = item.stockBranch;
-            opt.dataset.stockFloor = item.stockFloor;
-            opt.textContent = `${item.name} (${item.categoryName}) — ${stock} units`;
+            opt.textContent = `${item.name} (${item.categoryName}) — ${item.stockMain} units`;
 
             if ((currentVal && currentVal === item.value) || (!preserveSelection && item.selected)) {
                 opt.selected = true;
@@ -211,49 +486,79 @@ document.addEventListener('DOMContentLoaded', function() {
             matchedCount++;
         });
 
-        if (!selectedStillExists) {
-            placeholder.selected = true;
-        }
-        if (matchedCount === 0) {
-            placeholder.textContent = 'No matching products';
-        }
+        if (!selectedStillExists) placeholder.selected = true;
+        if (matchedCount === 0) placeholder.textContent = 'No matching products';
         updateStockBadge();
     }
 
-    if (transferProductSelect) {
-        rebuildTransferOptions(false);
-    }
-    if (transferCatFilter) {
-        transferCatFilter.addEventListener('change', () => rebuildTransferOptions(true));
-    }
-    if (transferSearchInput) {
-        transferSearchInput.addEventListener('input', () => rebuildTransferOptions(true));
-    }
-    if (fromLocationSelect && toLocationSelect) {
-        fromLocationSelect.addEventListener('change', function() {
-            const from = this.value;
-            Array.from(toLocationSelect.options).forEach(opt => {
-                if (opt.value === from) {
-                    opt.disabled = true;
-                    opt.style.display = 'none';
-                } else {
-                    opt.disabled = false;
-                    opt.style.display = '';
-                }
-            });
-            if (from === 'main_warehouse') {
-                toLocationSelect.value = 'branch_warehouse';
-            } else if (from === 'branch_warehouse') {
-                toLocationSelect.value = 'floor';
-            }
-            rebuildTransferOptions(true);
-        });
-    }
-    if (transferProductSelect) {
-        transferProductSelect.addEventListener('change', updateStockBadge);
-    }
+    if (transferProductSelect) rebuildTransferOptions(false);
+    if (transferCatFilter) transferCatFilter.addEventListener('change', () => rebuildTransferOptions(true));
+    if (transferSearchInput) transferSearchInput.addEventListener('input', () => rebuildTransferOptions(true));
+    if (transferProductSelect) transferProductSelect.addEventListener('change', updateStockBadge);
 
-    // 3. Correction form product & location selection
+    // Smooth AJAX Dispatch Form
+    document.querySelectorAll('.ajax-dispatch-form').forEach(form => {
+        form.addEventListener('submit', async function(e) {
+            e.preventDefault();
+            const btn = this.querySelector('button[type="submit"]');
+            if (btn) btn.disabled = true;
+            try {
+                const res = await fetch(this.action, {
+                    method: 'POST',
+                    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                    body: new FormData(this)
+                });
+                const data = await res.json();
+                if (data.ok) {
+                    showToast(data.message, 'success');
+                    // Update cached stock count smoothly without reloading page
+                    const info = data.data || {};
+                    const prodId = String(this.querySelector('[name="product_id"]').value);
+                    const cachedItem = cachedTransferOptions.find(i => i.value === prodId);
+                    if (cachedItem && info.remaining_main !== undefined) {
+                        cachedItem.stockMain = info.remaining_main;
+                    }
+                    const qtyInp = this.querySelector('[name="quantity"]');
+                    const notesInp = this.querySelector('[name="notes"]');
+                    if (qtyInp) qtyInp.value = '';
+                    if (notesInp) notesInp.value = '';
+                    rebuildTransferOptions(true);
+
+                    // Prepend new row to dispatch history table
+                    const tbody = document.querySelector('#dispatch-history-table tbody');
+                    if (tbody && info.transfer_id) {
+                        const emptyRow = tbody.querySelector('td[colspan]');
+                        if (emptyRow) emptyRow.closest('tr').remove();
+                        const tr = document.createElement('tr');
+                        const hasFeedbackCol = document.querySelectorAll('#dispatch-history-table thead th').length === 7;
+                        tr.innerHTML = hasFeedbackCol
+                            ? `<td class="small text-muted tabular-nums"><div>Just now</div></td>
+                               <td class="small fw-semibold tabular-nums">${info.invoice_number}</td>
+                               <td><div class="fw-medium">${info.product_name}</div></td>
+                               <td class="text-end fw-semibold tabular-nums">${info.quantity}</td>
+                               <td><span class="pill pill-warning">Pending</span></td>
+                               <td class="small text-muted">-</td>
+                               <td class="text-end"><a href="/invoice/transfer/${info.transfer_id}" class="btn btn-sm btn-outline-secondary py-0 px-2">View</a></td>`
+                            : `<td class="small text-muted tabular-nums"><div>Just now</div></td>
+                               <td class="small fw-semibold tabular-nums">${info.invoice_number}</td>
+                               <td><div class="fw-medium">${info.product_name}</div></td>
+                               <td class="text-end fw-semibold tabular-nums">${info.quantity}</td>
+                               <td><span class="pill pill-warning">Pending</span></td>
+                               <td class="text-end"><a href="/invoice/transfer/${info.transfer_id}" class="btn btn-sm btn-outline-secondary py-0 px-2">View</a></td>`;
+                        tbody.prepend(tr);
+                    }
+                } else {
+                    showToast(data.error || 'Dispatch failed.', 'danger');
+                }
+            } catch (err) {
+                showToast('Network error during dispatch.', 'danger');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        });
+    });
+
+    // 8. Correction form product & location selection (Main & Branch)
     const corrCatFilter = document.getElementById('corr-category-filter');
     const corrProductSelect = document.getElementById('corr-product-select');
     const corrLocationSelect = document.getElementById('corr-location-select');
@@ -266,8 +571,7 @@ document.addEventListener('DOMContentLoaded', function() {
             categoryName: o.dataset.categoryName || '',
             categoryId: o.dataset.categoryId || '',
             stockMain: parseInt(o.dataset.stockMain) || 0,
-            stockBranch: parseInt(o.dataset.stockBranch) || 0,
-            stockFloor: parseInt(o.dataset.stockFloor) || 0
+            stockBranch: parseInt(o.dataset.stockBranch) || 0
         }))
         : [];
 
@@ -276,11 +580,7 @@ document.addEventListener('DOMContentLoaded', function() {
         const opt = corrProductSelect.selectedOptions[0];
         const loc = corrLocationSelect.value;
         if (opt && opt.value && loc) {
-            let qty = 0;
-            if (loc === 'main_warehouse') qty = opt.dataset.stockMain || 0;
-            if (loc === 'branch_warehouse') qty = opt.dataset.stockBranch || 0;
-            if (loc === 'floor') qty = opt.dataset.stockFloor || 0;
-            corrCurrentQty.value = qty;
+            corrCurrentQty.value = (loc === 'main_warehouse' ? opt.dataset.stockMain : opt.dataset.stockBranch) || 0;
         } else {
             corrCurrentQty.value = 0;
         }
@@ -302,13 +602,12 @@ document.addEventListener('DOMContentLoaded', function() {
 
         cachedCorrOptions.forEach(item => {
             if (catId && item.categoryId !== catId) return;
-            const stock = getStockForLocation(item, loc);
+            const stock = loc === 'main_warehouse' ? item.stockMain : item.stockBranch;
             const opt = document.createElement('option');
             opt.value = item.value;
             opt.dataset.categoryId = item.categoryId;
             opt.dataset.stockMain = item.stockMain;
             opt.dataset.stockBranch = item.stockBranch;
-            opt.dataset.stockFloor = item.stockFloor;
             opt.textContent = `${item.name} (${item.categoryName}) — ${stock} units`;
             if (currentVal && currentVal === item.value) {
                 opt.selected = true;
@@ -323,12 +622,10 @@ document.addEventListener('DOMContentLoaded', function() {
         rebuildCorrectionOptions();
         corrProductSelect.addEventListener('change', updateCorrectionCurrentQty);
         corrLocationSelect.addEventListener('change', rebuildCorrectionOptions);
-        if (corrCatFilter) {
-            corrCatFilter.addEventListener('change', rebuildCorrectionOptions);
-        }
+        if (corrCatFilter) corrCatFilter.addEventListener('change', rebuildCorrectionOptions);
     }
 
-    // 4. Auto dismiss alerts after 5 seconds
+    // 9. Auto dismiss flash alerts after 5s
     document.querySelectorAll('.alert-dismissible').forEach(alert => {
         setTimeout(() => {
             const bsAlert = bootstrap.Alert.getInstance(alert) || new bootstrap.Alert(alert);
@@ -339,13 +636,13 @@ document.addEventListener('DOMContentLoaded', function() {
     setupTableSearch('table-search-input', 'searchable-table');
     setupCategoryFilter('filter-pills', 'filterable-item');
 
-    // 5. Cross-browser real-time sync polling
+    // 10. Cross-browser real-time sync polling
     const userRole = document.body.dataset.userRole;
-    if (userRole === 'admin' || userRole === 'user') {
+    if (userRole === 'admin' || userRole === 'user' || userRole === 'dispatcher') {
         let baselineTransferId = null;
         let baselineNotifId = null;
         const path = window.location.pathname;
-        const isInventoryForm = path.includes('/inventory');
+        const isEditingSheet = path.includes('/inventory') || (path === '/user/dashboard' && document.activeElement && document.activeElement.classList.contains('staff-sold-input'));
 
         async function pollLiveStatus() {
             if (document.hidden) return;
@@ -366,16 +663,17 @@ document.addEventListener('DOMContentLoaded', function() {
                         baselineTransferId = data.latest_transfer_id;
                     } else if (data.latest_transfer_id > baselineTransferId) {
                         baselineTransferId = data.latest_transfer_id;
-                        if (isInventoryForm) {
+                        if (path.includes('/user/receive')) {
+                            window.location.reload();
+                        } else {
                             const banner = document.getElementById('live-sync-banner');
                             const text = document.getElementById('live-sync-text');
                             if (banner && text) {
-                                text.textContent = 'New stock dispatched by Admin. Save your shift counts or check Receive Stock.';
+                                text.textContent = 'New stock dispatched from Main Warehouse. Refresh or open Receive Stock.';
                                 banner.classList.remove('d-none');
                                 banner.classList.add('d-flex');
                             }
-                        } else if (path.includes('/user/dashboard') || path.includes('/user/receive') || path.includes('/user/transfer')) {
-                            window.location.reload();
+                            showToast('New shipment dispatched from Main Warehouse!', 'warning');
                         }
                     }
                 } else if (data.role === 'admin') {
@@ -388,14 +686,14 @@ document.addEventListener('DOMContentLoaded', function() {
                         baselineNotifId = data.latest_notif_id;
                     } else if (data.latest_notif_id > baselineNotifId) {
                         baselineNotifId = data.latest_notif_id;
-                        if (!isInventoryForm && (path.includes('/admin/dashboard') || path.includes('/admin/transfer') || path.includes('/admin/notifications'))) {
+                        if (!isEditingSheet && (path.includes('/admin/dashboard') || path.includes('/admin/notifications'))) {
                             window.location.reload();
+                        } else {
+                            showToast('New user activity alert received!', 'warning');
                         }
                     }
                 }
-            } catch (e) {
-                // Ignore transient network errors during polling
-            }
+            } catch (e) {}
         }
 
         pollLiveStatus();

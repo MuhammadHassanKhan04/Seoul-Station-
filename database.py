@@ -115,6 +115,7 @@ class PgCursorWrapper:
             upper.startswith('INSERT INTO')
             and 'ON CONFLICT' not in upper
             and 'RETURNING' not in upper
+            and 'APP_SETTINGS' not in upper
         )
         if needs_id:
             translated = translated.rstrip().rstrip(';') + ' RETURNING id'
@@ -175,7 +176,7 @@ _SCHEMA_READY = False
 
 
 def ensure_schema_updates():
-    """Creates new tables (like stock_batches) on existing databases."""
+    """Safely migrates existing SQLite/PostgreSQL databases without losing any data."""
     conn = get_db()
     if USE_POSTGRES:
         conn.execute("""CREATE TABLE IF NOT EXISTS stock_batches (
@@ -184,25 +185,135 @@ def ensure_schema_updates():
             quantity_added INTEGER NOT NULL,
             remaining_quantity INTEGER NOT NULL,
             expiry_date TEXT NOT NULL,
+            purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0,
+            sell_price DOUBLE PRECISION NOT NULL DEFAULT 0,
+            invoice_number TEXT,
             notes TEXT,
             is_alert_dismissed INTEGER NOT NULL DEFAULT 0,
             created_by INTEGER NOT NULL REFERENCES users(id),
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )""")
-    else:
-        conn.execute("""CREATE TABLE IF NOT EXISTS stock_batches (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            product_id INTEGER NOT NULL,
-            quantity_added INTEGER NOT NULL,
-            remaining_quantity INTEGER NOT NULL,
-            expiry_date TEXT NOT NULL,
-            notes TEXT,
-            is_alert_dismissed INTEGER NOT NULL DEFAULT 0,
-            created_by INTEGER NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (product_id) REFERENCES products(id),
-            FOREIGN KEY (created_by) REFERENCES users(id)
+        conn.execute("""CREATE TABLE IF NOT EXISTS app_settings (
+            setting_key TEXT PRIMARY KEY,
+            setting_value TEXT
         )""")
+        # Update users role check to include dispatcher
+        conn.execute("ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check")
+        conn.execute("ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'dispatcher', 'user'))")
+        # Allow nullable transfer_id in notifications for non-transfer alerts
+        conn.execute("ALTER TABLE notifications ALTER COLUMN transfer_id DROP NOT NULL")
+        # Safely add new columns
+        pg_alters = [
+            "ALTER TABLE products ADD COLUMN IF NOT EXISTS purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0",
+            "ALTER TABLE products ADD COLUMN IF NOT EXISTS sell_price DOUBLE PRECISION NOT NULL DEFAULT 0",
+            "ALTER TABLE stock_transfers ADD COLUMN IF NOT EXISTS unit_purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0",
+            "ALTER TABLE stock_transfers ADD COLUMN IF NOT EXISTS unit_sell_price DOUBLE PRECISION NOT NULL DEFAULT 0",
+            "ALTER TABLE stock_transfers ADD COLUMN IF NOT EXISTS invoice_number TEXT",
+            "ALTER TABLE stock_batches ADD COLUMN IF NOT EXISTS purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0",
+            "ALTER TABLE stock_batches ADD COLUMN IF NOT EXISTS sell_price DOUBLE PRECISION NOT NULL DEFAULT 0",
+            "ALTER TABLE stock_batches ADD COLUMN IF NOT EXISTS invoice_number TEXT",
+            "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS notif_type TEXT NOT NULL DEFAULT 'general'",
+            "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS product_id INTEGER",
+        ]
+        for stmt in pg_alters:
+            conn.execute(stmt)
+        conn.commit()
+        conn.close()
+        return
+
+    # SQLite migrations
+    conn.execute("""CREATE TABLE IF NOT EXISTS stock_batches (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER NOT NULL,
+        quantity_added INTEGER NOT NULL,
+        remaining_quantity INTEGER NOT NULL,
+        expiry_date TEXT NOT NULL,
+        purchase_price REAL NOT NULL DEFAULT 0,
+        sell_price REAL NOT NULL DEFAULT 0,
+        invoice_number TEXT,
+        notes TEXT,
+        is_alert_dismissed INTEGER NOT NULL DEFAULT 0,
+        created_by INTEGER NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (product_id) REFERENCES products(id),
+        FOREIGN KEY (created_by) REFERENCES users(id)
+    )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS app_settings (
+        setting_key TEXT PRIMARY KEY,
+        setting_value TEXT
+    )""")
+
+    def _has_col(table, col):
+        cols = [r['name'] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+        return col in cols
+
+    sqlite_alters = [
+        ("products", "purchase_price", "REAL NOT NULL DEFAULT 0"),
+        ("products", "sell_price", "REAL NOT NULL DEFAULT 0"),
+        ("stock_transfers", "unit_purchase_price", "REAL NOT NULL DEFAULT 0"),
+        ("stock_transfers", "unit_sell_price", "REAL NOT NULL DEFAULT 0"),
+        ("stock_transfers", "invoice_number", "TEXT"),
+        ("stock_batches", "purchase_price", "REAL NOT NULL DEFAULT 0"),
+        ("stock_batches", "sell_price", "REAL NOT NULL DEFAULT 0"),
+        ("stock_batches", "invoice_number", "TEXT"),
+        ("notifications", "notif_type", "TEXT NOT NULL DEFAULT 'general'"),
+        ("notifications", "product_id", "INTEGER"),
+    ]
+    for tbl, col, definition in sqlite_alters:
+        if not _has_col(tbl, col):
+            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {definition}")
+
+    # Migrate users table CHECK constraint if 'dispatcher' is not allowed yet
+    user_sql_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='users'"
+    ).fetchone()
+    if user_sql_row and "'dispatcher'" not in (user_sql_row['sql'] or ''):
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.executescript("""
+            CREATE TABLE users_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('admin', 'dispatcher', 'user')),
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO users_new (id, name, email, password_hash, role, is_active, created_at)
+            SELECT id, name, email, password_hash, role, is_active, created_at FROM users;
+            DROP TABLE users;
+            ALTER TABLE users_new RENAME TO users;
+        """)
+        conn.execute("PRAGMA foreign_keys = ON")
+
+    # Migrate notifications table if transfer_id is still NOT NULL
+    notif_cols = conn.execute("PRAGMA table_info(notifications)").fetchall()
+    transfer_col = next((c for c in notif_cols if c['name'] == 'transfer_id'), None)
+    if transfer_col and transfer_col['notnull'] == 1:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.executescript("""
+            CREATE TABLE notifications_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                transfer_id INTEGER,
+                from_user INTEGER NOT NULL,
+                to_role TEXT NOT NULL,
+                message TEXT NOT NULL,
+                is_read INTEGER NOT NULL DEFAULT 0,
+                notif_type TEXT NOT NULL DEFAULT 'general',
+                product_id INTEGER,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (transfer_id) REFERENCES stock_transfers(id),
+                FOREIGN KEY (from_user) REFERENCES users(id)
+            );
+            INSERT INTO notifications_new (id, transfer_id, from_user, to_role, message, is_read, notif_type, product_id, created_at)
+            SELECT id, transfer_id, from_user, to_role, message, is_read,
+                   COALESCE(notif_type, 'general'), product_id, created_at
+            FROM notifications;
+            DROP TABLE notifications;
+            ALTER TABLE notifications_new RENAME TO notifications;
+        """)
+        conn.execute("PRAGMA foreign_keys = ON")
+
     conn.commit()
     conn.close()
 
@@ -280,7 +391,7 @@ def init_db():
                 name TEXT NOT NULL,
                 email TEXT NOT NULL UNIQUE,
                 password_hash TEXT NOT NULL,
-                role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('admin', 'user')),
+                role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('admin', 'dispatcher', 'user')),
                 is_active INTEGER NOT NULL DEFAULT 1,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )""",
@@ -294,6 +405,8 @@ def init_db():
                 name TEXT NOT NULL,
                 category_id INTEGER NOT NULL REFERENCES categories(id),
                 low_stock_threshold INTEGER NOT NULL DEFAULT 20,
+                purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0,
+                sell_price DOUBLE PRECISION NOT NULL DEFAULT 0,
                 is_active INTEGER NOT NULL DEFAULT 1,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )""",
@@ -312,6 +425,9 @@ def init_db():
                 to_location TEXT NOT NULL,
                 quantity INTEGER NOT NULL,
                 status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'received', 'not_received')),
+                unit_purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0,
+                unit_sell_price DOUBLE PRECISION NOT NULL DEFAULT 0,
+                invoice_number TEXT,
                 notes TEXT,
                 created_by INTEGER NOT NULL REFERENCES users(id),
                 received_by INTEGER REFERENCES users(id),
@@ -344,11 +460,13 @@ def init_db():
             )""",
             """CREATE TABLE IF NOT EXISTS notifications (
                 id SERIAL PRIMARY KEY,
-                transfer_id INTEGER NOT NULL REFERENCES stock_transfers(id),
+                transfer_id INTEGER REFERENCES stock_transfers(id),
                 from_user INTEGER NOT NULL REFERENCES users(id),
                 to_role TEXT NOT NULL,
                 message TEXT NOT NULL,
                 is_read INTEGER NOT NULL DEFAULT 0,
+                notif_type TEXT NOT NULL DEFAULT 'general',
+                product_id INTEGER,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )""",
             """CREATE TABLE IF NOT EXISTS activity_log (
@@ -364,10 +482,17 @@ def init_db():
                 quantity_added INTEGER NOT NULL,
                 remaining_quantity INTEGER NOT NULL,
                 expiry_date TEXT NOT NULL,
+                purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0,
+                sell_price DOUBLE PRECISION NOT NULL DEFAULT 0,
+                invoice_number TEXT,
                 notes TEXT,
                 is_alert_dismissed INTEGER NOT NULL DEFAULT 0,
                 created_by INTEGER NOT NULL REFERENCES users(id),
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )""",
+            """CREATE TABLE IF NOT EXISTS app_settings (
+                setting_key TEXT PRIMARY KEY,
+                setting_value TEXT
             )"""
         ]
         for stmt in statements:
@@ -383,7 +508,7 @@ def init_db():
             name TEXT NOT NULL,
             email TEXT NOT NULL UNIQUE,
             password_hash TEXT NOT NULL,
-            role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('admin', 'user')),
+            role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('admin', 'dispatcher', 'user')),
             is_active INTEGER NOT NULL DEFAULT 1,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
@@ -399,6 +524,8 @@ def init_db():
             name TEXT NOT NULL,
             category_id INTEGER NOT NULL,
             low_stock_threshold INTEGER NOT NULL DEFAULT 20,
+            purchase_price REAL NOT NULL DEFAULT 0,
+            sell_price REAL NOT NULL DEFAULT 0,
             is_active INTEGER NOT NULL DEFAULT 1,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (category_id) REFERENCES categories(id)
@@ -421,6 +548,9 @@ def init_db():
             to_location TEXT NOT NULL,
             quantity INTEGER NOT NULL,
             status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'received', 'not_received')),
+            unit_purchase_price REAL NOT NULL DEFAULT 0,
+            unit_sell_price REAL NOT NULL DEFAULT 0,
+            invoice_number TEXT,
             notes TEXT,
             created_by INTEGER NOT NULL,
             received_by INTEGER,
@@ -463,11 +593,13 @@ def init_db():
 
         CREATE TABLE IF NOT EXISTS notifications (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            transfer_id INTEGER NOT NULL,
+            transfer_id INTEGER,
             from_user INTEGER NOT NULL,
             to_role TEXT NOT NULL,
             message TEXT NOT NULL,
             is_read INTEGER NOT NULL DEFAULT 0,
+            notif_type TEXT NOT NULL DEFAULT 'general',
+            product_id INTEGER,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (transfer_id) REFERENCES stock_transfers(id),
             FOREIGN KEY (from_user) REFERENCES users(id)
@@ -488,12 +620,20 @@ def init_db():
             quantity_added INTEGER NOT NULL,
             remaining_quantity INTEGER NOT NULL,
             expiry_date TEXT NOT NULL,
+            purchase_price REAL NOT NULL DEFAULT 0,
+            sell_price REAL NOT NULL DEFAULT 0,
+            invoice_number TEXT,
             notes TEXT,
             is_alert_dismissed INTEGER NOT NULL DEFAULT 0,
             created_by INTEGER NOT NULL,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (product_id) REFERENCES products(id),
             FOREIGN KEY (created_by) REFERENCES users(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS app_settings (
+            setting_key TEXT PRIMARY KEY,
+            setting_value TEXT
         );
     """)
 

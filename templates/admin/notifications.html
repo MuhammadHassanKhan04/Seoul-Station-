@@ -5,11 +5,11 @@
 {% block content %}
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
     <div>
-        <h1 class="page-title">Alerts &amp; Notifications</h1>
-        <p class="page-subtitle">Near-expiry product warnings and branch delivery confirmations.</p>
+        <h1 class="page-title">Alerts &amp; User Activity</h1>
+        <p class="page-subtitle">Near-expiry warnings, staff shortage alerts (with stock on hand), deliveries, and all user activity.</p>
     </div>
     {% if unread_count > 0 %}
-    <form method="POST" action="{{ url_for('admin_notifications_read_all') }}">
+    <form method="POST" action="{{ url_for('admin_notifications_read_all') }}" class="ajax-alert-all-form">
         <button type="submit" class="btn btn-outline-secondary">Mark all read</button>
     </form>
     {% endif %}
@@ -28,7 +28,7 @@
     <div class="card-body p-0">
         <div class="list-group list-group-flush">
             {% for b in expiring_batches %}
-            <div class="list-group-item p-3 {% if b.is_alert_dismissed == 0 %}bg-light{% endif %}" style="{% if b.is_alert_dismissed == 0 %}border-left: 3px solid var(--ss-danger);{% endif %}">
+            <div class="list-group-item p-3 alert-item {% if b.is_alert_dismissed == 0 %}bg-light{% endif %}" style="{% if b.is_alert_dismissed == 0 %}border-left: 3px solid var(--ss-danger);{% endif %}">
                 <div class="d-flex justify-content-between align-items-start gap-3">
                     <div>
                         <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
@@ -43,14 +43,14 @@
                             <span class="pill pill-neutral">{{ b.category_name }}</span>
                         </div>
                         <div class="small text-muted">
-                            <strong>{{ b.remaining_quantity }} units</strong> remaining from batch &middot;
+                            <strong>{{ b.remaining_quantity }} units</strong> remaining &middot;
                             Expiry Date: <strong class="text-dark tabular-nums">{{ b.expiry_date }}</strong> &middot;
-                            Stock on hand (Main: {{ b.main_stock }}, Branch: {{ b.branch_stock }}, Floor: {{ b.floor_stock }})
+                            Stock on hand (Main: {{ b.main_stock }}, Branch: {{ b.branch_stock }})
                         </div>
                     </div>
                     <div>
                         {% if b.is_alert_dismissed == 0 %}
-                        <form method="POST" action="{{ url_for('admin_dismiss_expiry_alert', batch_id=b.id) }}">
+                        <form method="POST" action="{{ url_for('admin_dismiss_expiry_alert', batch_id=b.id) }}" class="ajax-dismiss-form">
                             <button type="submit" class="btn btn-sm btn-outline-secondary py-1 px-2">Dismiss</button>
                         </form>
                         {% else %}
@@ -66,28 +66,36 @@
     </div>
 </div>
 
-<!-- Delivery Notifications -->
+<!-- User & System Activity Alerts -->
 <div class="card">
     <div class="card-header d-flex justify-content-between align-items-center">
-        <span>Delivery Feedback</span>
+        <span>Staff &amp; Warehouse Manager Alerts</span>
         <span class="pill pill-neutral">{{ notifications|length }} total</span>
     </div>
     <div class="card-body p-0">
         <div class="list-group list-group-flush">
             {% for n in notifications %}
-            <div class="list-group-item p-3 {% if not n.is_read %}bg-light{% endif %}" style="{% if not n.is_read %}border-left: 3px solid var(--ss-blue);{% endif %}">
+            <div class="list-group-item p-3 alert-item {% if not n.is_read %}bg-light{% endif %}" style="{% if not n.is_read %}border-left: 3px solid var(--ss-blue);{% endif %}">
                 <div class="d-flex justify-content-between align-items-start gap-3">
                     <div>
-                        <div class="d-flex align-items-center gap-2 mb-1">
-                            {% if 'NOT received' in n.message or 'Missing' in n.message %}
+                        <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                            {% if n.notif_type == 'shortage' %}
+                            <span class="pill pill-danger">Shortage Alert</span>
+                            {% elif 'NOT received' in n.message %}
                             <span class="pill pill-danger">Missing / Issue</span>
+                            {% elif n.notif_type == 'dispatch' %}
+                            <span class="pill pill-blue">Dispatch</span>
+                            {% elif n.notif_type == 'sales' %}
+                            <span class="pill pill-dark">Sales Saved</span>
+                            {% elif n.notif_type == 'delivery' %}
+                            <span class="pill pill-success">Delivery</span>
                             {% else %}
-                            <span class="pill pill-success">Confirmed</span>
+                            <span class="pill pill-neutral">Activity</span>
                             {% endif %}
                             <span class="fw-semibold text-dark">{{ n.message }}</span>
                         </div>
                         <div class="small text-muted">
-                            From {{ n.sender_name }}
+                            From {{ n.sender_name or 'System' }}
                             {% if n.transfer_id %}
                             &middot; Transfer #{{ n.transfer_id }} ({{ n.product_name }} &times; {{ n.quantity }})
                             {% endif %}
@@ -96,7 +104,7 @@
                     </div>
                     <div>
                         {% if not n.is_read %}
-                        <form method="POST" action="{{ url_for('admin_notification_read', notif_id=n.id) }}">
+                        <form method="POST" action="{{ url_for('admin_notification_read', notif_id=n.id) }}" class="ajax-dismiss-form">
                             <button type="submit" class="btn btn-sm btn-outline-secondary py-1 px-2">Mark read</button>
                         </form>
                         {% else %}
@@ -106,7 +114,7 @@
                 </div>
             </div>
             {% else %}
-            <div class="text-center py-4 text-muted">No delivery notifications yet.</div>
+            <div class="text-center py-4 text-muted">No alerts recorded yet.</div>
             {% endfor %}
         </div>
     </div>

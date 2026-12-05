@@ -30,13 +30,13 @@
                         <a class="nav-link {% if request.endpoint == 'admin_dashboard' %}active{% endif %}" href="{{ url_for('admin_dashboard') }}">Dashboard</a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link {% if request.endpoint == 'admin_products' %}active{% endif %}" href="{{ url_for('admin_products') }}">Products</a>
+                        <a class="nav-link {% if request.endpoint == 'admin_products' %}active{% endif %}" href="{{ url_for('admin_products') }}">Products &amp; Stock</a>
                     </li>
                     <li class="nav-item">
                         <a class="nav-link {% if request.endpoint == 'admin_transfer' %}active{% endif %}" href="{{ url_for('admin_transfer') }}">Transfers</a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link {% if request.endpoint == 'admin_inventory' %}active{% endif %}" href="{{ url_for('admin_inventory') }}">Inventory</a>
+                        <a class="nav-link {% if request.endpoint == 'admin_inventory' %}active{% endif %}" href="{{ url_for('admin_inventory') }}">Daily Sheet</a>
                     </li>
                     <li class="nav-item">
                         <a class="nav-link {% if request.endpoint == 'admin_corrections' %}active{% endif %}" href="{{ url_for('admin_corrections') }}">Corrections</a>
@@ -52,9 +52,16 @@
                             Alerts<span id="nav-alerts-badge" class="nav-notif-dot {% if not session.unread_count %}d-none{% endif %}">{{ session.unread_count or 0 }}</span>
                         </a>
                     </li>
+                    {% elif session.user_role == 'dispatcher' %}
+                    <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint == 'dispatcher_dashboard' %}active{% endif %}" href="{{ url_for('dispatcher_dashboard') }}">Warehouse Stock</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint == 'dispatcher_transfer' %}active{% endif %}" href="{{ url_for('dispatcher_transfer') }}">Dispatch to Branch</a>
+                    </li>
                     {% else %}
                     <li class="nav-item">
-                        <a class="nav-link {% if request.endpoint == 'user_dashboard' %}active{% endif %}" href="{{ url_for('dashboard') }}">Dashboard</a>
+                        <a class="nav-link {% if request.endpoint == 'user_dashboard' %}active{% endif %}" href="{{ url_for('user_dashboard') }}">Branch &amp; Sales</a>
                     </li>
                     <li class="nav-item">
                         <a class="nav-link {% if request.endpoint == 'receive_stock' %}active{% endif %}" href="{{ url_for('receive_stock') }}">
@@ -62,18 +69,15 @@
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link {% if request.endpoint == 'user_transfer' %}active{% endif %}" href="{{ url_for('user_transfer') }}">Move to Floor</a>
-                    </li>
-                    <li class="nav-item">
-                        <a class="nav-link {% if request.endpoint == 'user_inventory' %}active{% endif %}" href="{{ url_for('user_inventory') }}">Inventory</a>
-                    </li>
-                    <li class="nav-item">
                         <a class="nav-link {% if request.endpoint == 'user_history' %}active{% endif %}" href="{{ url_for('user_history') }}">History</a>
                     </li>
                     {% endif %}
                 </ul>
                 <div class="d-flex align-items-center gap-3 mt-2 mt-lg-0">
-                    <span class="small text-muted fw-medium">{{ session.user_name }}</span>
+                    <span class="small text-muted fw-medium">
+                        {{ session.user_name }}
+                        {% if session.user_role == 'dispatcher' %}(Manager){% endif %}
+                    </span>
                     <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('logout') }}">Sign out</a>
                 </div>
             </div>
@@ -84,12 +88,12 @@
     <div class="container-xl mt-3">
         {% if is_ephemeral_vercel and session.user_role == 'admin' %}
         <div class="alert alert-warning py-2 px-3 small mb-2" role="alert">
-            <strong>Temporary Storage Mode (Vercel /tmp):</strong> Admin &amp; Staff browsers will not reliably share transfers or users until <code>DATABASE_URL</code> (PostgreSQL) is added in Vercel Environment Variables.
+            <strong>Temporary Storage Mode (Vercel /tmp):</strong> Connect <code>DATABASE_URL</code> (PostgreSQL) in Vercel Environment Variables so all browsers share permanent history.
         </div>
         {% endif %}
         <div id="live-sync-banner" class="alert alert-primary d-none justify-content-between align-items-center py-2 px-3 small" role="alert">
             <span id="live-sync-text">New stock update available.</span>
-            <a href="" class="btn btn-sm btn-primary py-0 px-2" onclick="location.reload(); return false;">Refresh now</a>
+            <a href="" class="btn btn-sm btn-primary py-0 px-2" onclick="location.reload(); return false;">Refresh</a>
         </div>
         {% with messages = get_flashed_messages(with_categories=true) %}
             {% if messages %}
@@ -107,6 +111,9 @@
         {% block content %}{% endblock %}
     </main>
 
+    <!-- Smooth Toast Container -->
+    <div id="ss-toast-container" class="toast-container position-fixed bottom-0 end-0 p-3" style="z-index: 1080;"></div>
+
     <footer class="py-3 mt-auto">
         <div class="container-xl d-flex justify-content-between align-items-center">
             <span>Seoul Station &mdash; Inventory System</span>
@@ -115,7 +122,6 @@
     </footer>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
     <script src="{{ url_for('static', filename='js/app.js') }}"></script>
     {% block scripts %}{% endblock %}
 </body>

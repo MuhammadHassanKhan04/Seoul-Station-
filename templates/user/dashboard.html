@@ -5,8 +5,8 @@
 {% block content %}
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
     <div>
-        <h1 class="page-title">Branch &amp; Floor Dashboard</h1>
-        <p class="page-subtitle">Branch stock levels, floor transfers, and daily shift inventory.</p>
+        <h1 class="page-title">Branch Stock &amp; Daily Sales</h1>
+        <p class="page-subtitle">Today ({{ today_str }}): Confirm incoming deliveries, enter Sold units at night, or alert Admin on short items.</p>
     </div>
     <div class="d-flex flex-wrap gap-2">
         <a href="{{ url_for('receive_stock') }}" class="btn btn-outline-secondary">
@@ -15,20 +15,19 @@
             <span class="nav-notif-dot">{{ pending_transfers|length }}</span>
             {% endif %}
         </a>
-        <a href="{{ url_for('user_transfer') }}" class="btn btn-outline-secondary">Move to Floor</a>
-        <a href="{{ url_for('user_inventory') }}" class="btn btn-primary">Daily Inventory</a>
+        <button type="button" class="btn btn-primary" onclick="saveAllStaffSold()">Save All Sold</button>
     </div>
 </div>
 
 <!-- Incoming Deliveries Banner -->
 {% if pending_transfers %}
-<div class="notify-banner">
+<div class="notify-banner" id="pending-deliveries-banner">
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
         <div>
             <h2 class="h6 fw-bold mb-0 text-dark">Deliveries Dispatched from Main Warehouse</h2>
-            <p class="small text-muted mb-0">{{ pending_transfers|length }} shipment(s) awaiting receipt confirmation.</p>
+            <p class="small text-muted mb-0"><span id="pending-banner-count">{{ pending_transfers|length }}</span> shipment(s) awaiting confirmation.</p>
         </div>
-        <a href="{{ url_for('receive_stock') }}" class="btn btn-sm btn-primary">Review All</a>
+        <a href="{{ url_for('receive_stock') }}" class="btn btn-sm btn-primary">Open Receive Page</a>
     </div>
 
     <div class="card border-0">
@@ -38,21 +37,21 @@
                     <tr>
                         <th>Product</th>
                         <th>Category</th>
-                        <th>Quantity</th>
+                        <th class="text-end">Quantity</th>
                         <th>Dispatched</th>
                         <th class="text-end">Action</th>
                     </tr>
                 </thead>
                 <tbody>
-                    {% for t in pending_transfers[:3] %}
-                    <tr>
+                    {% for t in pending_transfers[:5] %}
+                    <tr id="banner-transfer-{{ t.id }}">
                         <td class="fw-medium">{{ t.product_name }}</td>
                         <td><span class="pill pill-neutral">{{ t.category_name }}</span></td>
-                        <td class="fw-semibold tabular-nums">{{ t.quantity }} units</td>
+                        <td class="text-end fw-semibold tabular-nums">{{ t.quantity }} units</td>
                         <td class="small text-muted tabular-nums">{{ t.created_at[:16] }}</td>
                         <td class="text-end">
                             <div class="d-inline-flex gap-1">
-                                <form method="POST" action="{{ url_for('receive_action', transfer_id=t.id) }}">
+                                <form method="POST" action="{{ url_for('receive_action', transfer_id=t.id) }}" class="ajax-receive-form" data-transfer-id="{{ t.id }}">
                                     <input type="hidden" name="action" value="received">
                                     <button type="submit" class="btn btn-sm btn-primary py-0 px-2">Received</button>
                                 </form>
@@ -72,142 +71,163 @@
 <div class="row g-3 mb-4">
     <div class="col-6 col-lg-3">
         <div class="card kpi-card">
-            <div class="kpi-label">Branch Warehouse</div>
+            <div class="kpi-label">Branch Stock</div>
             <div class="kpi-value">{{ total_branch_stock }}</div>
-            <div class="kpi-meta">Units available</div>
+            <div class="kpi-meta">Total remaining units</div>
         </div>
     </div>
     <div class="col-6 col-lg-3">
         <div class="card kpi-card">
-            <div class="kpi-label">Shop Floor</div>
-            <div class="kpi-value">{{ total_floor_stock }}</div>
-            <div class="kpi-meta">Units on floor</div>
+            <div class="kpi-label">Sold Today</div>
+            <div class="kpi-value" id="kpi-sold-today">{{ total_sold_today }}</div>
+            <div class="kpi-meta">{{ today_str }}</div>
         </div>
     </div>
     <div class="col-6 col-lg-3">
         <div class="card kpi-card">
             <div class="kpi-label">Low Stock</div>
             <div class="kpi-value {% if low_stock_items %}text-danger{% endif %}">{{ low_stock_items|length }}</div>
-            <div class="kpi-meta">&le; 20 units at branch</div>
+            <div class="kpi-meta">&le; 20 units</div>
         </div>
     </div>
     <div class="col-6 col-lg-3">
         <div class="card kpi-card">
             <div class="kpi-label">Pending Receipts</div>
-            <div class="kpi-value" style="color: var(--ss-blue);">{{ pending_transfers|length }}</div>
-            <div class="kpi-meta">Waiting confirmation</div>
+            <div class="kpi-value" style="color: var(--ss-blue);" id="kpi-pending-count">{{ pending_transfers|length }}</div>
+            <div class="kpi-meta">Awaiting confirmation</div>
         </div>
     </div>
 </div>
 
-<!-- Category Breakdown Strip -->
+<!-- Category Cards -->
 <div class="row g-3 mb-4">
     {% for cat in category_stats %}
     <div class="col-6 col-lg-3">
         <div class="card p-3 h-100">
-            <div class="d-flex justify-content-between align-items-center mb-2">
+            <div class="d-flex justify-content-between align-items-center mb-1">
                 <span class="fw-semibold text-dark">{{ cat.name }}</span>
                 <span class="pill pill-neutral">{{ cat.product_count }}</span>
             </div>
-            <div class="d-flex justify-content-between small text-muted mb-1">
-                <span>Branch</span>
-                <span class="fw-semibold text-dark tabular-nums">{{ cat.branch_stock }}</span>
-            </div>
-            <div class="d-flex justify-content-between small text-muted">
-                <span>Floor</span>
-                <span class="fw-semibold text-dark tabular-nums">{{ cat.floor_stock }}</span>
-            </div>
+            <div class="fs-5 fw-bold text-dark tabular-nums">{{ cat.branch_stock }} <span class="small fw-normal text-muted">units</span></div>
         </div>
     </div>
     {% endfor %}
 </div>
 
-<div class="row g-4">
-    <!-- Low Stock Summary -->
-    <div class="col-lg-5">
-        <div class="card h-100">
-            <div class="card-header d-flex justify-content-between align-items-center">
-                <span>Low Stock (&le; 20 units)</span>
-                <span class="pill pill-danger">{{ low_stock_items|length }} items</span>
+<!-- Filters & Search -->
+<div class="card mb-3">
+    <div class="card-body py-2 px-3">
+        <div class="row align-items-center g-2">
+            <div class="col-md-8">
+                <ul class="nav filter-pills mb-0">
+                    <li class="nav-item">
+                        <a class="nav-link active" href="#" data-filter="all">All ({{ stock_rows|length }})</a>
+                    </li>
+                    {% for c in categories %}
+                    <li class="nav-item">
+                        <a class="nav-link" href="#" data-filter="{{ c.id }}">{{ c.name }}</a>
+                    </li>
+                    {% endfor %}
+                </ul>
             </div>
-            <div class="card-body p-0">
-                <div class="table-responsive">
-                    <table class="table table-hover mb-0">
-                        <thead>
-                            <tr>
-                                <th>Product</th>
-                                <th class="text-end">Branch</th>
-                                <th class="text-end">Floor</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {% for item in low_stock_items[:6] %}
-                            <tr>
-                                <td>
-                                    <div class="fw-medium">{{ item.name }}</div>
-                                    <div class="small text-muted">{{ item.category_name }}</div>
-                                </td>
-                                <td class="text-end tabular-nums"><span class="pill pill-danger">{{ item.branch_stock }}</span></td>
-                                <td class="text-end tabular-nums text-muted">{{ item.floor_stock }}</td>
-                            </tr>
-                            {% else %}
-                            <tr>
-                                <td colspan="3" class="text-center py-4 text-muted">No low stock items.</td>
-                            </tr>
-                            {% endfor %}
-                        </tbody>
-                    </table>
-                </div>
+            <div class="col-md-4">
+                <input type="text" id="table-search-input" class="form-control form-control-sm" placeholder="Search product...">
             </div>
         </div>
     </div>
+</div>
 
-    <!-- Recent Dispatches -->
-    <div class="col-lg-7">
-        <div class="card h-100">
-            <div class="card-header d-flex justify-content-between align-items-center">
-                <span>Recent Dispatches</span>
-                <a href="{{ url_for('user_history') }}" class="small text-decoration-none fw-medium" style="color: var(--ss-blue);">View history</a>
-            </div>
-            <div class="card-body p-0">
-                <div class="table-responsive">
-                    <table class="table table-hover mb-0">
-                        <thead>
-                            <tr>
-                                <th>Product</th>
-                                <th>Route</th>
-                                <th class="text-end">Qty</th>
-                                <th>Status</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {% for t in recent_transfers %}
-                            <tr>
-                                <td>
-                                    <div class="fw-medium">{{ t.product_name }}</div>
-                                    <div class="small text-muted tabular-nums">{{ t.created_at[:16] }}</div>
-                                </td>
-                                <td class="small text-muted">{{ t.from_location.replace('_', ' ')|title }} &rarr; {{ t.to_location.replace('_', ' ')|title }}</td>
-                                <td class="text-end fw-semibold tabular-nums">{{ t.quantity }}</td>
-                                <td>
-                                    {% if t.status == 'pending' %}
-                                    <span class="pill pill-warning">Pending</span>
-                                    {% elif t.status == 'received' %}
-                                    <span class="pill pill-success">Received</span>
-                                    {% elif t.status == 'not_received' %}
-                                    <span class="pill pill-danger">Not Received</span>
-                                    {% endif %}
-                                </td>
-                            </tr>
+<!-- Branch Stock & Night Sold Table -->
+<div class="card">
+    <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <span>Branch Stock &amp; Today's Sold Units</span>
+        <span class="small text-muted fw-normal">Enter Sold count only &mdash; Remaining updates automatically and saves to Admin History</span>
+    </div>
+    <div class="card-body p-0">
+        <div class="table-responsive" style="max-height: 62vh;">
+            <table class="table table-hover align-middle mb-0" id="searchable-table">
+                <thead>
+                    <tr>
+                        <th>Product</th>
+                        <th>Category</th>
+                        <th class="text-end">Opening</th>
+                        <th class="text-end">Received</th>
+                        <th class="text-center">Sold (Today)</th>
+                        <th class="text-end">Remaining</th>
+                        <th class="text-end">Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in stock_rows %}
+                    <tr class="staff-stock-row filterable-item {% if row.remaining <= row.low_stock_threshold %}low-stock-row{% endif %}"
+                        data-product-id="{{ row.id }}"
+                        data-category="{{ row.category_id }}"
+                        data-threshold="{{ row.low_stock_threshold }}"
+                        data-opening="{{ row.opening }}"
+                        data-received="{{ row.received_today }}">
+                        <td class="fw-medium product-name-cell">{{ row.name }}</td>
+                        <td><span class="pill pill-neutral">{{ row.category_name }}</span></td>
+                        <td class="text-end tabular-nums text-muted">{{ row.opening }}</td>
+                        <td class="text-end tabular-nums fw-semibold" style="color: var(--ss-blue);">{{ row.received_today }}</td>
+                        <td class="text-center">
+                            <input type="number" min="0"
+                                   class="form-control form-control-sm inv-input staff-sold-input mx-auto"
+                                   value="{{ row.sold_today }}">
+                        </td>
+                        <td class="text-end tabular-nums fw-bold staff-remaining-cell">
+                            {% if row.remaining <= row.low_stock_threshold %}
+                            <span class="pill pill-danger">{{ row.remaining }}</span>
                             {% else %}
-                            <tr>
-                                <td colspan="4" class="text-center py-4 text-muted">No dispatches recorded yet.</td>
-                            </tr>
-                            {% endfor %}
-                        </tbody>
-                    </table>
+                            {{ row.remaining }}
+                            {% endif %}
+                        </td>
+                        <td class="text-end">
+                            <div class="d-inline-flex gap-1">
+                                <button type="button" class="btn btn-sm btn-primary py-1 px-2" onclick="saveSingleStaffSold({{ row.id }}, this)">Save</button>
+                                <button type="button" class="btn btn-sm btn-outline-danger py-1 px-2"
+                                        onclick="openShortAlertModal({{ row.id }}, '{{ row.name|e }}', {{ row.remaining }})"
+                                        data-bs-toggle="modal" data-bs-target="#shortAlertModal">
+                                    Short Alert
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <div class="card-footer bg-white border-top d-flex justify-content-end py-3">
+        <button type="button" class="btn btn-primary px-4" onclick="saveAllStaffSold()">Save All Sold</button>
+    </div>
+</div>
+
+<!-- Short Alert Modal -->
+<div class="modal fade" id="shortAlertModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <form id="short-alert-form" method="POST">
+                <div class="modal-header">
+                    <h5 class="modal-title h6 fw-bold">Send Short Stock Alert to Admin</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                 </div>
-            </div>
+                <div class="modal-body">
+                    <p class="small text-muted mb-2">
+                        Product: <strong id="short-alert-prod-name" class="text-dark"></strong>
+                    </p>
+                    <p class="small text-muted mb-3">
+                        Your current Branch Stock (<strong id="short-alert-qty" class="text-dark">0</strong> units) will be shared automatically with Admin.
+                    </p>
+                    <div class="mb-2">
+                        <label class="form-label">Note for Admin (Optional)</label>
+                        <input type="text" name="note" id="short-alert-note" class="form-control" placeholder="e.g. Need 100 more units urgently">
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-danger">Send Alert</button>
+                </div>
+            </form>
         </div>
     </div>
 </div>

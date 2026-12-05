@@ -1,11 +1,30 @@
 {% extends "base.html" %}
 
-{% block title %}History{% endblock %}
+{% block title %}History & Reports{% endblock %}
 
 {% block content %}
-<div class="mb-4">
-    <h1 class="page-title">History</h1>
-    <p class="page-subtitle">Filter historical daily inventories, transfers, and stock corrections.</p>
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="page-title">History, Shortages &amp; Reports</h1>
+        <p class="page-subtitle">Permanent audit history, shortage reports, PDF export, and direct email sharing.</p>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        <a href="{{ url_for('admin_history_pdf', from_date=from_date, to_date=to_date, category=selected_category) }}" target="_blank" class="btn btn-outline-secondary">Open PDF</a>
+        <a href="{{ url_for('admin_history_pdf', from_date=from_date, to_date=to_date, category=selected_category, download=1) }}" class="btn btn-outline-secondary">Download PDF</a>
+        <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#emailPdfModal">Email PDF</button>
+        <div class="btn-group">
+            <button type="button" class="btn btn-dark dropdown-toggle" data-bs-toggle="dropdown">Download Data</button>
+            <ul class="dropdown-menu dropdown-menu-end">
+                <li><a class="dropdown-item" href="{{ url_for('admin_export_csv', dataset='all', from_date=from_date, to_date=to_date, category=selected_category) }}">All History (CSV)</a></li>
+                <li><a class="dropdown-item" href="{{ url_for('admin_export_csv', dataset='inventory', from_date=from_date, to_date=to_date, category=selected_category) }}">Daily Stock &amp; Sales (CSV)</a></li>
+                <li><a class="dropdown-item" href="{{ url_for('admin_export_csv', dataset='transfers', from_date=from_date, to_date=to_date, category=selected_category) }}">Transfers &amp; Invoices (CSV)</a></li>
+                <li><a class="dropdown-item" href="{{ url_for('admin_export_csv', dataset='batches', from_date=from_date, to_date=to_date, category=selected_category) }}">Stock-In Batches (CSV)</a></li>
+                <li><a class="dropdown-item" href="{{ url_for('admin_export_csv', dataset='corrections', from_date=from_date, to_date=to_date, category=selected_category) }}">Corrections (CSV)</a></li>
+                <li><a class="dropdown-item" href="{{ url_for('admin_export_csv', dataset='products') }}">Products &amp; Stock (CSV)</a></li>
+            </ul>
+        </div>
+        <button class="btn btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#smtpSettingsModal">Email Settings</button>
+    </div>
 </div>
 
 <!-- Filters -->
@@ -40,13 +59,23 @@
 <!-- Tabs -->
 <ul class="nav nav-tabs mb-3" id="historyTabs" role="tablist">
     <li class="nav-item">
-        <button class="nav-link active" id="inventory-tab" data-bs-toggle="tab" data-bs-target="#inventory-pane" type="button">
-            Daily Inventory ({{ inventory_records|length }})
+        <button class="nav-link active" id="shortage-tab" data-bs-toggle="tab" data-bs-target="#shortage-pane" type="button">
+            Shortage Report ({{ short_items|length }})
+        </button>
+    </li>
+    <li class="nav-item">
+        <button class="nav-link" id="inventory-tab" data-bs-toggle="tab" data-bs-target="#inventory-pane" type="button">
+            Daily Stock &amp; Sales ({{ inventory_records|length }})
         </button>
     </li>
     <li class="nav-item">
         <button class="nav-link" id="transfers-tab" data-bs-toggle="tab" data-bs-target="#transfers-pane" type="button">
             Transfers ({{ transfer_records|length }})
+        </button>
+    </li>
+    <li class="nav-item">
+        <button class="nav-link" id="batches-tab" data-bs-toggle="tab" data-bs-target="#batches-pane" type="button">
+            Stock-In Batches ({{ batch_records|length }})
         </button>
     </li>
     <li class="nav-item">
@@ -57,8 +86,50 @@
 </ul>
 
 <div class="tab-content" id="historyTabContent">
-    <!-- Daily Inventory -->
-    <div class="tab-pane fade show active" id="inventory-pane">
+    <!-- Tab 0: Shortage Report -->
+    <div class="tab-pane fade show active" id="shortage-pane">
+        <div class="card">
+            <div class="card-body p-0">
+                <div class="table-responsive" style="max-height: 560px;">
+                    <table class="table table-hover mb-0">
+                        <thead>
+                            <tr>
+                                <th>Product</th>
+                                <th>Category</th>
+                                <th class="text-end">Main Stock</th>
+                                <th class="text-end">Branch Stock</th>
+                                <th class="text-end">Threshold</th>
+                                <th class="text-end">Short By</th>
+                                <th class="text-end">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for s in short_items %}
+                            <tr class="low-stock-row">
+                                <td class="fw-medium">{{ s.name }}</td>
+                                <td><span class="pill pill-neutral">{{ s.category_name }}</span></td>
+                                <td class="text-end tabular-nums">{{ s.main_stock }}</td>
+                                <td class="text-end tabular-nums"><span class="pill pill-danger">{{ s.branch_stock }}</span></td>
+                                <td class="text-end tabular-nums text-muted">{{ s.low_stock_threshold }}</td>
+                                <td class="text-end tabular-nums fw-bold text-danger">{{ [0, s.low_stock_threshold - s.branch_stock]|max }}</td>
+                                <td class="text-end">
+                                    <a href="{{ url_for('admin_transfer') }}?product_id={{ s.id }}" class="btn btn-sm btn-outline-secondary py-0 px-2">Dispatch</a>
+                                </td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="7" class="text-center py-4 text-muted">No products short at branch.</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Tab 1: Daily Inventory -->
+    <div class="tab-pane fade" id="inventory-pane">
         <div class="card">
             <div class="card-body p-0">
                 <div class="table-responsive" style="max-height: 560px;">
@@ -69,12 +140,11 @@
                                 <th>Product</th>
                                 <th>Category</th>
                                 <th class="text-end">Opening</th>
-                                <th class="text-end">Day Recv</th>
+                                <th class="text-end">Received</th>
                                 <th class="text-end">Sold</th>
-                                <th class="text-end">Night Recv</th>
-                                <th class="text-end">Closing</th>
+                                <th class="text-end">Remaining</th>
+                                <th class="text-end">Sell Value</th>
                                 <th>By</th>
-                                <th>Notes</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -84,9 +154,8 @@
                                 <td class="fw-medium">{{ inv.product_name }}</td>
                                 <td><span class="pill pill-neutral">{{ inv.category_name }}</span></td>
                                 <td class="text-end tabular-nums">{{ inv.opening_stock }}</td>
-                                <td class="text-end tabular-nums">{{ inv.day_received }}</td>
+                                <td class="text-end tabular-nums">{{ inv.day_received + inv.night_received }}</td>
                                 <td class="text-end tabular-nums text-danger">{{ inv.sold }}</td>
-                                <td class="text-end tabular-nums">{{ inv.night_received }}</td>
                                 <td class="text-end tabular-nums fw-bold">
                                     {% if inv.closing_stock <= 20 %}
                                     <span class="pill pill-danger">{{ inv.closing_stock }}</span>
@@ -94,12 +163,12 @@
                                     {{ inv.closing_stock }}
                                     {% endif %}
                                 </td>
+                                <td class="text-end tabular-nums text-muted">{{ "%.2f"|format((inv.sold or 0) * (inv.sell_price or 0)) }}</td>
                                 <td class="small text-muted">{{ inv.creator_name }}</td>
-                                <td class="small text-muted">{{ inv.notes or '-' }}</td>
                             </tr>
                             {% else %}
                             <tr>
-                                <td colspan="10" class="text-center py-4 text-muted">No inventory records found.</td>
+                                <td colspan="9" class="text-center py-4 text-muted">No daily records found.</td>
                             </tr>
                             {% endfor %}
                         </tbody>
@@ -109,7 +178,7 @@
         </div>
     </div>
 
-    <!-- Transfers -->
+    <!-- Tab 2: Transfers -->
     <div class="tab-pane fade" id="transfers-pane">
         <div class="card">
             <div class="card-body p-0">
@@ -118,26 +187,24 @@
                         <thead>
                             <tr>
                                 <th>Date</th>
+                                <th>Invoice #</th>
                                 <th>Product</th>
-                                <th>Category</th>
-                                <th>Route</th>
                                 <th class="text-end">Qty</th>
-                                <th>By</th>
+                                <th class="text-end">Cost</th>
+                                <th class="text-end">Sell Val</th>
                                 <th>Status</th>
-                                <th>Receipt Info</th>
+                                <th class="text-end">Invoice</th>
                             </tr>
                         </thead>
                         <tbody>
                             {% for t in transfer_records %}
                             <tr>
                                 <td class="small text-muted tabular-nums">{{ t.created_at[:16] }}</td>
+                                <td class="small fw-semibold tabular-nums">{{ t.invoice_number or ('TR-' ~ t.id) }}</td>
                                 <td class="fw-medium">{{ t.product_name }}</td>
-                                <td><span class="pill pill-neutral">{{ t.category_name }}</span></td>
-                                <td class="small text-muted">
-                                    {{ t.from_location.replace('_', ' ')|title }} &rarr; {{ t.to_location.replace('_', ' ')|title }}
-                                </td>
                                 <td class="text-end fw-semibold tabular-nums">{{ t.quantity }}</td>
-                                <td class="small text-muted">{{ t.creator_name }}</td>
+                                <td class="text-end tabular-nums text-muted">{{ "%.2f"|format(t.quantity * (t.unit_purchase_price or 0)) }}</td>
+                                <td class="text-end tabular-nums text-muted">{{ "%.2f"|format(t.quantity * (t.unit_sell_price or 0)) }}</td>
                                 <td>
                                     {% if t.status == 'pending' %}
                                     <span class="pill pill-warning">Pending</span>
@@ -147,14 +214,8 @@
                                     <span class="pill pill-danger">Not Received</span>
                                     {% endif %}
                                 </td>
-                                <td class="small">
-                                    {% if t.status == 'received' %}
-                                    <span class="text-muted">{{ t.receiver_name }} ({{ t.received_at[:16] if t.received_at else '' }})</span>
-                                    {% elif t.status == 'not_received' %}
-                                    <span class="text-danger">{{ t.notes }}</span>
-                                    {% else %}
-                                    <span class="text-muted">Awaiting confirmation</span>
-                                    {% endif %}
+                                <td class="text-end">
+                                    <a href="{{ url_for('view_invoice', inv_type='transfer', record_id=t.id) }}" class="btn btn-sm btn-outline-secondary py-0 px-2">View</a>
                                 </td>
                             </tr>
                             {% else %}
@@ -169,7 +230,51 @@
         </div>
     </div>
 
-    <!-- Corrections -->
+    <!-- Tab 3: Stock-In Batches -->
+    <div class="tab-pane fade" id="batches-pane">
+        <div class="card">
+            <div class="card-body p-0">
+                <div class="table-responsive" style="max-height: 560px;">
+                    <table class="table table-hover mb-0">
+                        <thead>
+                            <tr>
+                                <th>Date</th>
+                                <th>Invoice #</th>
+                                <th>Product</th>
+                                <th class="text-end">Added</th>
+                                <th class="text-end">Left</th>
+                                <th>Expiry</th>
+                                <th class="text-end">Cost/pc</th>
+                                <th class="text-end">Invoice</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for b in batch_records %}
+                            <tr>
+                                <td class="small text-muted tabular-nums">{{ b.created_at[:16] }}</td>
+                                <td class="small fw-semibold tabular-nums">{{ b.invoice_number or ('PO-' ~ b.id) }}</td>
+                                <td class="fw-medium">{{ b.product_name }}</td>
+                                <td class="text-end tabular-nums">{{ b.quantity_added }}</td>
+                                <td class="text-end tabular-nums fw-semibold">{{ b.remaining_quantity }}</td>
+                                <td class="small tabular-nums">{{ b.expiry_date }}</td>
+                                <td class="text-end tabular-nums">{{ "%.2f"|format(b.purchase_price or 0) }}</td>
+                                <td class="text-end">
+                                    <a href="{{ url_for('view_invoice', inv_type='batch', record_id=b.id) }}" class="btn btn-sm btn-outline-secondary py-0 px-2">View</a>
+                                </td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="8" class="text-center py-4 text-muted">No stock-in batches found.</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Tab 4: Corrections -->
     <div class="tab-pane fade" id="corrections-pane">
         <div class="card">
             <div class="card-body p-0">
@@ -179,7 +284,6 @@
                             <tr>
                                 <th>Date</th>
                                 <th>Product</th>
-                                <th>Category</th>
                                 <th>Location</th>
                                 <th class="text-end">Old</th>
                                 <th class="text-end">New</th>
@@ -193,7 +297,6 @@
                             <tr>
                                 <td class="small text-muted tabular-nums">{{ c.created_at[:16] }}</td>
                                 <td class="fw-medium">{{ c.product_name }}</td>
-                                <td><span class="pill pill-neutral">{{ c.category_name }}</span></td>
                                 <td class="small text-muted">{{ c.location.replace('_', ' ')|title }}</td>
                                 <td class="text-end tabular-nums text-muted">{{ c.old_quantity }}</td>
                                 <td class="text-end tabular-nums fw-semibold">{{ c.new_quantity }}</td>
@@ -212,13 +315,98 @@
                             </tr>
                             {% else %}
                             <tr>
-                                <td colspan="9" class="text-center py-4 text-muted">No correction records found.</td>
+                                <td colspan="8" class="text-center py-4 text-muted">No correction records found.</td>
                             </tr>
                             {% endfor %}
                         </tbody>
                     </table>
                 </div>
             </div>
+        </div>
+    </div>
+</div>
+
+<!-- Email PDF Report Modal -->
+<div class="modal fade" id="emailPdfModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <form method="POST" action="{{ url_for('admin_history_email_pdf') }}" class="ajax-email-form">
+                <input type="hidden" name="from_date" value="{{ from_date }}">
+                <input type="hidden" name="to_date" value="{{ to_date }}">
+                <input type="hidden" name="category" value="{{ selected_category or '' }}">
+                <div class="modal-header">
+                    <h5 class="modal-title h6 fw-bold">Email History &amp; Shortage PDF</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    {% if not smtp_cfg.smtp_user %}
+                    <div class="alert alert-warning small py-2 mb-3">
+                        Configure your SMTP email credentials in <strong>Email Settings</strong> before sending.
+                    </div>
+                    {% endif %}
+                    <div class="mb-3">
+                        <label class="form-label">Recipient Email</label>
+                        <input type="email" name="to_email" class="form-control" placeholder="anyone@example.com" required>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Subject</label>
+                        <input type="text" name="subject" class="form-control" value="Seoul Station Stock &amp; Shortage Report ({{ today_date }})">
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label">Message</label>
+                        <textarea name="message" class="form-control" rows="3">Attached is the latest Seoul Station inventory, shortage, and stock transfer report PDF.</textarea>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary">Send PDF Email</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- SMTP Email Settings Modal -->
+<div class="modal fade" id="smtpSettingsModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <form method="POST" action="{{ url_for('admin_save_email_settings') }}">
+                <div class="modal-header">
+                    <h5 class="modal-title h6 fw-bold">Email SMTP Settings</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="small text-muted mb-3">
+                        For Gmail, use Host <code>smtp.gmail.com</code>, Port <code>587</code>, and a Google <strong>App Password</strong>.
+                    </p>
+                    <div class="row g-2 mb-3">
+                        <div class="col-8">
+                            <label class="form-label">SMTP Host</label>
+                            <input type="text" name="smtp_host" class="form-control" value="{{ smtp_cfg.smtp_host }}" required>
+                        </div>
+                        <div class="col-4">
+                            <label class="form-label">Port</label>
+                            <input type="number" name="smtp_port" class="form-control" value="{{ smtp_cfg.smtp_port }}" required>
+                        </div>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Sender Email (Username)</label>
+                        <input type="email" name="smtp_user" class="form-control" value="{{ smtp_cfg.smtp_user }}" placeholder="yourname@gmail.com" required>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">App Password</label>
+                        <input type="password" name="smtp_pass" class="form-control" placeholder="{{ '•••••••• (saved - leave blank to keep)' if smtp_cfg.smtp_pass else 'Enter SMTP/App Password' }}">
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label">From Display Email (Optional)</label>
+                        <input type="text" name="smtp_from" class="form-control" value="{{ smtp_cfg.smtp_from }}" placeholder="Seoul Station <yourname@gmail.com>">
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary">Save Settings</button>
+                </div>
+            </form>
         </div>
     </div>
 </div>
