@@ -267,14 +267,14 @@ def load_global_state():
                 ).fetchone()
             else:
                 session.clear()
-                if request.path.startswith('/api/'):
-                    return jsonify({'error': 'Session expired'}), 401
+                if request.path.startswith('/api/') or is_ajax():
+                    return jsonify({'ok': False, 'error': 'Session expired. Please sign in again.'}), 401
                 return redirect(url_for('login'))
 
         if not user_exists or user_exists['is_active'] != 1:
             session.clear()
-            if request.path.startswith('/api/'):
-                return jsonify({'error': 'Account inactive'}), 401
+            if request.path.startswith('/api/') or is_ajax():
+                return jsonify({'ok': False, 'error': 'Account inactive. Please sign in again.'}), 401
             return redirect(url_for('login'))
 
         session['user_role'] = user_exists['role']
@@ -2246,7 +2246,20 @@ def receive_action(transfer_id):
 
         msg = f"Confirmed receipt of {transfer['quantity']} units of {prod_name}. Added to Branch Stock!"
         if is_ajax():
-            return jsonify({'ok': True, 'message': msg, 'status': 'received', 'transfer_id': transfer_id})
+            today_str = datetime.date.today().isoformat()
+            inv_row = db.execute(
+                "SELECT opening_stock, day_received, sold, night_received, closing_stock FROM daily_inventory WHERE date = ? AND product_id = ?",
+                (today_str, transfer['product_id'])
+            ).fetchone()
+            return jsonify({
+                'ok': True,
+                'message': msg,
+                'status': 'received',
+                'transfer_id': transfer_id,
+                'product_id': transfer['product_id'],
+                'quantity': transfer['quantity'],
+                'day_received': (inv_row['day_received'] + inv_row['night_received']) if inv_row else transfer['quantity'],
+            })
         flash(msg, "success")
 
     elif action == 'not_received':
@@ -2411,6 +2424,19 @@ def api_live_status():
         'pending_count': pending_row[0] if pending_row else 0,
         'latest_transfer_id': latest_transfer[0] if latest_transfer else 0
     })
+
+
+@app.errorhandler(500)
+def handle_server_error(err):
+    db = g.get('db')
+    if db is not None:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+    if is_ajax() or request.path.startswith('/api/'):
+        return jsonify({'ok': False, 'error': 'Server error processing request. Please refresh and try again.'}), 500
+    return "Internal Server Error", 500
 
 
 # ==========================================

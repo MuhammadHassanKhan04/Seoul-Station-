@@ -195,7 +195,8 @@ def run_tests():
             'action': 'received',
             'notes': 'All 500 verified',
         }, headers={'X-Requested-With': 'XMLHttpRequest'})
-        assert_true(r_recv.status_code == 200 and r_recv.get_json()['ok'], "Received action failed")
+        recv_json = r_recv.get_json()
+        assert_true(r_recv.status_code == 200 and recv_json['ok'] and recv_json['product_id'] == prod_id and recv_json['day_received'] == 500, f"Received action failed: {recv_json}")
 
         with ss_app.app.app_context():
             db = database.get_db()

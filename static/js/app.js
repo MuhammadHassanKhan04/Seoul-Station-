@@ -22,6 +22,19 @@ function showToast(message, type = 'success') {
     el.addEventListener('hidden.bs.toast', () => el.remove());
 }
 
+async function postJsonSafe(url, fetchOptions) {
+    const res = await fetch(url, fetchOptions);
+    if (res.status === 401 || (res.redirected && res.url.includes('/login'))) {
+        return { ok: false, error: 'Session expired. Redirecting to login...', authExpired: true };
+    }
+    const raw = await res.text();
+    try {
+        return JSON.parse(raw);
+    } catch (e) {
+        return { ok: false, error: `Server returned HTTP ${res.status}. Please refresh and try again.` };
+    }
+}
+
 // --- Admin Daily Sheet auto-calculation ---
 function calculateRowClosing(row) {
     const opening = parseInt(row.querySelector('.inv-opening').value) || 0;
@@ -104,7 +117,7 @@ function updateTotalSoldKPI() {
 async function submitStaffSoldPayload(items, btn) {
     if (btn) btn.disabled = true;
     try {
-        const res = await fetch('/user/sold/save', {
+        const data = await postJsonSafe('/user/sold/save', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -112,7 +125,11 @@ async function submitStaffSoldPayload(items, btn) {
             },
             body: JSON.stringify({ items })
         });
-        const data = await res.json();
+        if (data.authExpired) {
+            showToast(data.error, 'danger');
+            setTimeout(() => { window.location.href = '/login'; }, 800);
+            return;
+        }
         if (data.ok) {
             showToast(data.message, 'success');
         } else {
@@ -147,7 +164,7 @@ function openShortAlertModal(productId, productName, remainingQty) {
     const nameEl = document.getElementById('short-alert-prod-name');
     const qtyEl = document.getElementById('short-alert-qty');
     const noteEl = document.getElementById('short-alert-note');
-    if (form) form.action = `/user/short-alert/${productId}`;
+    if (form) form.setAttribute('action', `/user/short-alert/${productId}`);
     if (nameEl) nameEl.textContent = productName;
     if (qtyEl) qtyEl.textContent = remainingQty;
     if (noteEl) noteEl.value = '';
@@ -234,15 +251,20 @@ document.addEventListener('DOMContentLoaded', function() {
             const btn = this.querySelector('button[type="submit"]');
             if (btn) btn.disabled = true;
             try {
-                const res = await fetch(this.action, {
+                const actionUrl = this.getAttribute('action');
+                const data = await postJsonSafe(actionUrl, {
                     method: 'POST',
                     headers: { 'X-Requested-With': 'XMLHttpRequest' },
                     body: new FormData(this)
                 });
-                const data = await res.json();
                 const modalEl = document.getElementById('shortAlertModal');
                 const modal = bootstrap.Modal.getInstance(modalEl);
                 if (modal) modal.hide();
+                if (data.authExpired) {
+                    showToast(data.error, 'danger');
+                    setTimeout(() => { window.location.href = '/login'; }, 800);
+                    return;
+                }
                 if (data.ok) {
                     showToast(data.message, 'success');
                 } else {
@@ -261,24 +283,30 @@ document.addEventListener('DOMContentLoaded', function() {
         form.addEventListener('submit', async function(e) {
             e.preventDefault();
             const tid = this.dataset.transferId;
-            const actionVal = (this.querySelector('input[name="action"]') || {}).value;
+            const actionInput = this.querySelector('input[name="action"]');
+            const actionVal = actionInput ? actionInput.value : '';
             if (actionVal === 'received' && !confirm('Confirm physical receipt of this shipment?')) {
                 return;
             }
             const btn = this.querySelector('button[type="submit"]');
             if (btn) btn.disabled = true;
             try {
-                const res = await fetch(this.action, {
+                const actionUrl = this.getAttribute('action');
+                const data = await postJsonSafe(actionUrl, {
                     method: 'POST',
                     headers: { 'X-Requested-With': 'XMLHttpRequest' },
                     body: new FormData(this)
                 });
-                const data = await res.json();
                 // Close modal if inside one
                 const modalEl = this.closest('.modal');
                 if (modalEl) {
                     const m = bootstrap.Modal.getInstance(modalEl);
                     if (m) m.hide();
+                }
+                if (data.authExpired) {
+                    showToast(data.error, 'danger');
+                    setTimeout(() => { window.location.href = '/login'; }, 800);
+                    return;
                 }
                 if (data.ok) {
                     showToast(data.message, 'success');
@@ -306,11 +334,39 @@ document.addEventListener('DOMContentLoaded', function() {
                             if (bnr) bnr.remove();
                         }
                     }
+                    const pendingPageBadge = document.getElementById('pending-page-badge');
+                    const pendingTbody = document.querySelector('#pending-receive-table tbody');
+                    if (pendingTbody) {
+                        const rem = pendingTbody.querySelectorAll('tr[id^="receive-row-"]').length;
+                        if (pendingPageBadge) {
+                            pendingPageBadge.textContent = rem > 0 ? `${rem} awaiting confirmation` : '0 pending';
+                            pendingPageBadge.className = rem > 0 ? 'pill pill-blue' : 'pill pill-neutral';
+                        }
+                        if (rem === 0) {
+                            pendingTbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-muted">No pending deliveries from Main Warehouse.</td></tr>';
+                        }
+                    }
+                    if (data.status === 'received' && data.product_id) {
+                        const staffRow = document.querySelector(`.staff-stock-row[data-product-id="${data.product_id}"]`);
+                        if (staffRow) {
+                            const newRcv = (data.day_received !== undefined)
+                                ? data.day_received
+                                : ((parseInt(staffRow.dataset.received) || 0) + (parseInt(data.quantity) || 0));
+                            staffRow.dataset.received = newRcv;
+                            const rcvCell = staffRow.querySelector('.staff-received-cell');
+                            if (rcvCell) rcvCell.textContent = newRcv;
+                            updateStaffRowRemaining(staffRow);
+                        }
+                        const kpiBranch = document.getElementById('kpi-branch-stock');
+                        if (kpiBranch && data.quantity) {
+                            kpiBranch.textContent = (parseInt(kpiBranch.textContent) || 0) + (parseInt(data.quantity) || 0);
+                        }
+                    }
                 } else {
                     showToast(data.error || 'Action failed.', 'danger');
                 }
             } catch (err) {
-                showToast('Network error confirming receipt.', 'danger');
+                showToast('Connection error confirming receipt. Please check your connection and try again.', 'danger');
             } finally {
                 if (btn) btn.disabled = false;
             }
@@ -322,11 +378,11 @@ document.addEventListener('DOMContentLoaded', function() {
         form.addEventListener('submit', async function(e) {
             e.preventDefault();
             try {
-                const res = await fetch(this.action, {
+                const actionUrl = this.getAttribute('action');
+                const data = await postJsonSafe(actionUrl, {
                     method: 'POST',
                     headers: { 'X-Requested-With': 'XMLHttpRequest' }
                 });
-                const data = await res.json();
                 if (data.ok) {
                     const item = this.closest('.alert-item');
                     if (item) {
@@ -352,11 +408,11 @@ document.addEventListener('DOMContentLoaded', function() {
         form.addEventListener('submit', async function(e) {
             e.preventDefault();
             try {
-                const res = await fetch(this.action, {
+                const actionUrl = this.getAttribute('action');
+                const data = await postJsonSafe(actionUrl, {
                     method: 'POST',
                     headers: { 'X-Requested-With': 'XMLHttpRequest' }
                 });
-                const data = await res.json();
                 if (data.ok) {
                     showToast(data.message, 'success');
                     document.querySelectorAll('.alert-item').forEach(item => {
@@ -391,12 +447,17 @@ document.addEventListener('DOMContentLoaded', function() {
                 btn.textContent = 'Sending...';
             }
             try {
-                const res = await fetch(this.action, {
+                const actionUrl = this.getAttribute('action');
+                const data = await postJsonSafe(actionUrl, {
                     method: 'POST',
                     headers: { 'X-Requested-With': 'XMLHttpRequest' },
                     body: new FormData(this)
                 });
-                const data = await res.json();
+                if (data.authExpired) {
+                    showToast(data.error, 'danger');
+                    setTimeout(() => { window.location.href = '/login'; }, 800);
+                    return;
+                }
                 if (data.ok) {
                     const modalEl = this.closest('.modal');
                     const m = modalEl ? bootstrap.Modal.getInstance(modalEl) : null;
@@ -503,12 +564,17 @@ document.addEventListener('DOMContentLoaded', function() {
             const btn = this.querySelector('button[type="submit"]');
             if (btn) btn.disabled = true;
             try {
-                const res = await fetch(this.action, {
+                const actionUrl = this.getAttribute('action');
+                const data = await postJsonSafe(actionUrl, {
                     method: 'POST',
                     headers: { 'X-Requested-With': 'XMLHttpRequest' },
                     body: new FormData(this)
                 });
-                const data = await res.json();
+                if (data.authExpired) {
+                    showToast(data.error, 'danger');
+                    setTimeout(() => { window.location.href = '/login'; }, 800);
+                    return;
+                }
                 if (data.ok) {
                     showToast(data.message, 'success');
                     // Update cached stock count smoothly without reloading page
