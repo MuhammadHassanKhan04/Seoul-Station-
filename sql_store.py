@@ -1,0 +1,1260 @@
+"""
+Unified SQL Repository for SQLite and PostgreSQL backends.
+Enforces atomic stock transfers, double-confirm protection, and non-negative stock invariants.
+"""
+
+import os
+import datetime
+
+
+def generate_invoice_number(prefix, record_id):
+    date_part = datetime.date.today().strftime('%Y%m%d')
+    return f"{prefix}-{date_part}-{int(record_id):04d}"
+
+
+def _str_ts(val):
+    if val is None:
+        return ''
+    if isinstance(val, datetime.datetime):
+        return val.strftime('%Y-%m-%d %H:%M:%S')
+    if isinstance(val, datetime.date):
+        return val.isoformat()
+    return str(val)
+
+
+class SqlStore:
+    def __init__(self, db):
+        self.db = db
+
+    # ------------------------------------------
+    # Users & Auth
+    # ------------------------------------------
+    def get_user_by_email(self, email):
+        return self.db.execute(
+            "SELECT * FROM users WHERE LOWER(email) = ?", (email.lower().strip(),)
+        ).fetchone()
+
+    def get_user_by_id(self, user_id):
+        return self.db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+
+    def ensure_ephemeral_user(self, user_id, name, email, role):
+        self.db.execute(
+            """INSERT OR IGNORE INTO users (id, name, email, password_hash, role, is_active)
+               VALUES (?, ?, ?, '', ?, 1)""",
+            (user_id, name, email, role),
+        )
+        self.db.commit()
+        return self.get_user_by_id(user_id)
+
+    def list_users(self):
+        return self.db.execute(
+            "SELECT id, name, email, role, is_active, created_at FROM users ORDER BY role, name"
+        ).fetchall()
+
+    def create_user(self, name, email, password_hash, role, creator_id):
+        email = email.strip().lower()
+        existing = self.get_user_by_email(email)
+        if existing:
+            return False, "A user with this email already exists."
+
+        self.db.execute(
+            "INSERT INTO users (name, email, password_hash, role, is_active) VALUES (?, ?, ?, ?, 1)",
+            (name, email, password_hash, role),
+        )
+        self.db.execute(
+            "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'CREATE_USER', ?)",
+            (creator_id, f"Created account {name} ({email}) as {role}"),
+        )
+        self.db.commit()
+        return True, f"User account for '{name}' created successfully."
+
+    def toggle_user_active(self, user_id):
+        user = self.db.execute("SELECT is_active, name FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not user:
+            return None
+        new_status = 0 if user['is_active'] == 1 else 1
+        self.db.execute("UPDATE users SET is_active = ? WHERE id = ?", (new_status, user_id))
+        self.db.commit()
+        return {'name': user['name'], 'is_active': new_status}
+
+    def update_user(self, user_id, new_password_hash=None, new_role=None):
+        if new_password_hash:
+            self.db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_password_hash, user_id))
+        if new_role in ('admin', 'dispatcher', 'user'):
+            self.db.execute("UPDATE users SET role = ? WHERE id = ?", (new_role, user_id))
+        self.db.commit()
+
+    def deactivate_user(self, user_id):
+        self.db.execute("UPDATE users SET is_active = 0 WHERE id = ?", (user_id,))
+        self.db.commit()
+
+    def log_activity(self, user_id, action, details, commit=True):
+        self.db.execute(
+            "INSERT INTO activity_log (user_id, action, details) VALUES (?, ?, ?)",
+            (user_id, action, details),
+        )
+        if commit:
+            self.db.commit()
+
+    # ------------------------------------------
+    # Notifications & Expiry Helpers
+    # ------------------------------------------
+    def create_admin_alert(self, from_user_id, message, notif_type='activity', transfer_id=None, product_id=None, commit=False):
+        self.db.execute(
+            """INSERT INTO notifications (transfer_id, from_user, to_role, message, is_read, notif_type, product_id)
+               VALUES (?, ?, 'admin', ?, 0, ?, ?)""",
+            (transfer_id, from_user_id, message, notif_type, product_id),
+        )
+        if commit:
+            self.db.commit()
+
+    def get_expiring_batches(self, days=14, only_undismissed=False):
+        today = datetime.date.today()
+        cutoff = (today + datetime.timedelta(days=days)).isoformat()
+        rows = self.db.execute("""
+            SELECT sb.id, sb.product_id, sb.quantity_added, sb.remaining_quantity,
+                   sb.expiry_date, sb.invoice_number, sb.notes, sb.is_alert_dismissed, sb.created_at,
+                   p.name as product_name, c.name as category_name,
+                   COALESCE(MAX(CASE WHEN sl.location = 'main_warehouse' THEN sl.quantity END), 0) as main_stock,
+                   COALESCE(MAX(CASE WHEN sl.location = 'branch_warehouse' THEN sl.quantity END), 0) as branch_stock
+            FROM stock_batches sb
+            JOIN products p ON sb.product_id = p.id
+            JOIN categories c ON p.category_id = c.id
+            LEFT JOIN stock_levels sl ON p.id = sl.product_id
+            WHERE p.is_active = 1
+              AND sb.remaining_quantity > 0
+              AND sb.expiry_date <= ?
+            GROUP BY sb.id, p.id, c.id, p.name, c.name
+            ORDER BY sb.expiry_date ASC, sb.id ASC
+        """, (cutoff,)).fetchall()
+
+        results = []
+        for r in rows:
+            if only_undismissed and r['is_alert_dismissed'] == 1:
+                continue
+            total_stock = max(0, r['main_stock']) + max(0, r['branch_stock'])
+            if total_stock <= 0:
+                continue
+            try:
+                exp_date = datetime.date.fromisoformat(r['expiry_date'])
+                days_left = (exp_date - today).days
+            except ValueError:
+                days_left = 0
+            results.append({
+                'id': r['id'],
+                'product_id': r['product_id'],
+                'product_name': r['product_name'],
+                'category_name': r['category_name'],
+                'expiry_date': r['expiry_date'],
+                'days_left': days_left,
+                'is_expired': days_left < 0,
+                'remaining_quantity': min(r['remaining_quantity'], total_stock),
+                'main_stock': max(0, r['main_stock']),
+                'branch_stock': max(0, r['branch_stock']),
+                'total_stock': total_stock,
+                'invoice_number': r['invoice_number'] or f"PO-{r['id']:04d}",
+                'is_alert_dismissed': r['is_alert_dismissed'],
+                'notes': r['notes'] or '',
+            })
+        return results
+
+    def _consume_product_batches(self, product_id, qty_sold):
+        if qty_sold <= 0:
+            return
+        batches = self.db.execute("""
+            SELECT id, remaining_quantity
+            FROM stock_batches
+            WHERE product_id = ? AND remaining_quantity > 0
+            ORDER BY expiry_date ASC, id ASC
+        """, (product_id,)).fetchall()
+
+        rem = qty_sold
+        for b in batches:
+            if rem <= 0:
+                break
+            take = min(b['remaining_quantity'], rem)
+            self.db.execute(
+                "UPDATE stock_batches SET remaining_quantity = CASE WHEN remaining_quantity >= ? THEN remaining_quantity - ? ELSE 0 END WHERE id = ?",
+                (take, take, b['id']),
+            )
+            rem -= take
+
+    def _sync_batches_with_total_stock(self, product_id):
+        row = self.db.execute(
+            "SELECT COALESCE(SUM(quantity), 0) as total_qty FROM stock_levels WHERE product_id = ? AND location IN ('main_warehouse', 'branch_warehouse')",
+            (product_id,),
+        ).fetchone()
+        total_qty = max(0, row['total_qty'] if row else 0)
+        batches = self.db.execute("""
+            SELECT id, remaining_quantity
+            FROM stock_batches
+            WHERE product_id = ? AND remaining_quantity > 0
+            ORDER BY expiry_date ASC, id ASC
+        """, (product_id,)).fetchall()
+        batch_sum = sum(b['remaining_quantity'] for b in batches)
+        if batch_sum > total_qty:
+            excess = batch_sum - total_qty
+            for b in batches:
+                if excess <= 0:
+                    break
+                reduce_by = min(b['remaining_quantity'], excess)
+                self.db.execute(
+                    "UPDATE stock_batches SET remaining_quantity = remaining_quantity - ? WHERE id = ?",
+                    (reduce_by, b['id']),
+                )
+                excess -= reduce_by
+
+    def count_unread_admin_alerts(self):
+        row = self.db.execute(
+            "SELECT COUNT(*) FROM notifications WHERE to_role = 'admin' AND is_read = 0"
+        ).fetchone()
+        notif_count = row[0] if row else 0
+        expiring = self.get_expiring_batches(days=14, only_undismissed=True)
+        return notif_count + len(expiring)
+
+    def get_pending_transfer_count(self):
+        row = self.db.execute(
+            "SELECT COUNT(*) FROM stock_transfers WHERE to_location = 'branch_warehouse' AND status = 'pending'"
+        ).fetchone()
+        return row[0] if row else 0
+
+    def list_admin_notifications(self, limit=150):
+        rows = self.db.execute("""
+            SELECT n.*, u.name as sender_name, u.role as sender_role,
+                   st.product_id as transfer_product_id, st.quantity,
+                   COALESCE(p.name, p2.name) as product_name
+            FROM notifications n
+            LEFT JOIN users u ON n.from_user = u.id
+            LEFT JOIN stock_transfers st ON n.transfer_id = st.id
+            LEFT JOIN products p ON st.product_id = p.id
+            LEFT JOIN products p2 ON n.product_id = p2.id
+            WHERE n.to_role = 'admin'
+            ORDER BY n.created_at DESC, n.id DESC
+            LIMIT ?
+        """, (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def dismiss_batch_expiry_alert(self, batch_id):
+        self.db.execute("UPDATE stock_batches SET is_alert_dismissed = 1 WHERE id = ?", (batch_id,))
+        self.db.commit()
+
+    def mark_notification_read(self, notif_id):
+        self.db.execute("UPDATE notifications SET is_read = 1 WHERE id = ?", (notif_id,))
+        self.db.commit()
+
+    def mark_all_admin_notifications_read(self):
+        self.db.execute("UPDATE notifications SET is_read = 1 WHERE to_role = 'admin'")
+        self.db.execute("UPDATE stock_batches SET is_alert_dismissed = 1 WHERE is_alert_dismissed = 0")
+        self.db.commit()
+
+    def get_live_status(self, role):
+        if role == 'admin':
+            unread_row = self.db.execute(
+                "SELECT COUNT(*) FROM notifications WHERE to_role = 'admin' AND is_read = 0"
+            ).fetchone()
+            expiring_count = len(self.get_expiring_batches(days=14, only_undismissed=True))
+            latest_notif = self.db.execute(
+                "SELECT COALESCE(MAX(id), 0) FROM notifications WHERE to_role = 'admin'"
+            ).fetchone()
+            latest_transfer = self.db.execute(
+                "SELECT COALESCE(MAX(id), 0) FROM stock_transfers"
+            ).fetchone()
+            return {
+                'role': 'admin',
+                'unread_count': (unread_row[0] if unread_row else 0) + expiring_count,
+                'latest_notif_id': latest_notif[0] if latest_notif else 0,
+                'latest_transfer_id': latest_transfer[0] if latest_transfer else 0,
+            }
+
+        latest_transfer = self.db.execute(
+            "SELECT COALESCE(MAX(id), 0) FROM stock_transfers"
+        ).fetchone()
+        if role == 'dispatcher':
+            return {
+                'role': 'dispatcher',
+                'latest_transfer_id': latest_transfer[0] if latest_transfer else 0,
+            }
+
+        pending_count = self.get_pending_transfer_count()
+        return {
+            'role': 'user',
+            'pending_count': pending_count,
+            'latest_transfer_id': latest_transfer[0] if latest_transfer else 0,
+        }
+
+    # ------------------------------------------
+    # Catalog & Stock
+    # ------------------------------------------
+    def list_categories(self):
+        return self.db.execute("SELECT * FROM categories ORDER BY display_order").fetchall()
+
+    def get_category_name(self, category_id):
+        row = self.db.execute("SELECT name FROM categories WHERE id = ?", (category_id,)).fetchone()
+        return row['name'] if row else 'All'
+
+    def count_active_products(self):
+        return self.db.execute("SELECT COUNT(*) FROM products WHERE is_active = 1").fetchone()[0]
+
+    def list_products_with_stock(self, category_id=None, low_stock_only=False):
+        query = """
+            SELECT p.id, p.name, p.category_id, p.low_stock_threshold, p.is_active,
+                   p.purchase_price, p.sell_price,
+                   c.name as category_name,
+                   COALESCE(MAX(CASE WHEN sl.location = 'main_warehouse' THEN sl.quantity END), 0) as main_stock,
+                   COALESCE(MAX(CASE WHEN sl.location = 'branch_warehouse' THEN sl.quantity END), 0) as branch_stock,
+                   MIN(CASE WHEN sb.remaining_quantity > 0 THEN sb.expiry_date END) as next_expiry
+            FROM products p
+            JOIN categories c ON p.category_id = c.id
+            LEFT JOIN stock_levels sl ON p.id = sl.product_id
+            LEFT JOIN stock_batches sb ON p.id = sb.product_id
+            WHERE p.is_active = 1
+        """
+        params = []
+        if category_id:
+            query += " AND p.category_id = ?"
+            params.append(category_id)
+        query += " GROUP BY p.id, c.id, c.name, c.display_order ORDER BY c.display_order, p.name"
+        rows = self.db.execute(query, params).fetchall()
+        results = []
+        for r in rows:
+            d = dict(r)
+            d['main_stock'] = max(0, int(d['main_stock'] or 0))
+            d['branch_stock'] = max(0, int(d['branch_stock'] or 0))
+            if low_stock_only and d['branch_stock'] > d['low_stock_threshold']:
+                continue
+            results.append(d)
+        return results
+
+    def create_product(self, name, category_id, threshold, purchase_price, sell_price, initial_main_stock, expiry_date, creator_id):
+        existing = self.db.execute(
+            "SELECT id FROM products WHERE name = ? AND category_id = ?",
+            (name, category_id),
+        ).fetchone()
+        if existing:
+            return False, f"Product '{name}' already exists in this category.", None
+
+        cursor = self.db.cursor()
+        cursor.execute(
+            """INSERT INTO products (name, category_id, low_stock_threshold, purchase_price, sell_price, is_active)
+               VALUES (?, ?, ?, ?, ?, 1)""",
+            (name, category_id, threshold, purchase_price, sell_price),
+        )
+        product_id = cursor.lastrowid
+
+        for loc in ['main_warehouse', 'branch_warehouse']:
+            qty = initial_main_stock if loc == 'main_warehouse' else 0
+            cursor.execute(
+                "INSERT INTO stock_levels (product_id, location, quantity) VALUES (?, ?, ?)",
+                (product_id, loc, qty),
+            )
+
+        if initial_main_stock > 0:
+            b_cursor = self.db.cursor()
+            b_cursor.execute(
+                """INSERT INTO stock_batches
+                   (product_id, quantity_added, remaining_quantity, expiry_date, purchase_price, sell_price, notes, created_by)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (product_id, initial_main_stock, initial_main_stock, expiry_date, purchase_price, sell_price,
+                 'Initial Main Warehouse stock', creator_id),
+            )
+            batch_id = b_cursor.lastrowid
+            inv_num = generate_invoice_number('PO', batch_id)
+            self.db.execute("UPDATE stock_batches SET invoice_number = ? WHERE id = ?", (inv_num, batch_id))
+
+        self.db.execute(
+            "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'ADD_PRODUCT', ?)",
+            (creator_id, f"Added product {name} (Purchase: {purchase_price}, Sell: {sell_price})"),
+        )
+        self.db.commit()
+        return True, f"Product '{name}' added successfully.", product_id
+
+    def add_main_stock_batch(self, product_id, quantity, expiry_date, purchase_price, sell_price, notes, creator_id):
+        prod = self.db.execute(
+            "SELECT id, name, purchase_price, sell_price FROM products WHERE id = ? AND is_active = 1",
+            (product_id,),
+        ).fetchone()
+        if not prod:
+            return False, "Product not found.", None, 404
+
+        unit_purchase = purchase_price if (purchase_price is not None and purchase_price >= 0) else float(prod['purchase_price'] or 0)
+        unit_sell = sell_price if (sell_price is not None and sell_price >= 0) else float(prod['sell_price'] or 0)
+
+        self.db.execute(
+            "UPDATE products SET purchase_price = ?, sell_price = ? WHERE id = ?",
+            (unit_purchase, unit_sell, product_id),
+        )
+        self.db.execute("""
+            INSERT INTO stock_levels (product_id, location, quantity, updated_at)
+            VALUES (?, 'main_warehouse', ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(product_id, location) DO UPDATE SET
+                quantity = CASE WHEN stock_levels.quantity < 0 THEN excluded.quantity ELSE stock_levels.quantity + excluded.quantity END,
+                updated_at = CURRENT_TIMESTAMP
+        """, (product_id, quantity))
+
+        b_cursor = self.db.cursor()
+        b_cursor.execute("""
+            INSERT INTO stock_batches
+            (product_id, quantity_added, remaining_quantity, expiry_date, purchase_price, sell_price, notes, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (product_id, quantity, quantity, expiry_date, unit_purchase, unit_sell, notes or 'Main Warehouse stock-in', creator_id))
+        batch_id = b_cursor.lastrowid
+        inv_num = generate_invoice_number('PO', batch_id)
+        self.db.execute("UPDATE stock_batches SET invoice_number = ? WHERE id = ?", (inv_num, batch_id))
+
+        self.db.execute(
+            "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'STOCK_IN', ?)",
+            (creator_id, f"Added {quantity} units of {prod['name']} to Main Warehouse (Exp: {expiry_date}, {inv_num})"),
+        )
+        self.db.commit()
+
+        new_row = self.db.execute(
+            "SELECT quantity FROM stock_levels WHERE product_id = ? AND location = 'main_warehouse'",
+            (product_id,),
+        ).fetchone()
+        return True, f"Added {quantity} units of {prod['name']} to Main Warehouse ({inv_num}, Exp: {expiry_date}).", {
+            'batch_id': batch_id,
+            'invoice_number': inv_num,
+            'main_stock': new_row['quantity'] if new_row else quantity,
+        }, 200
+
+    def update_product(self, product_id, name, category_id, threshold, purchase_price, sell_price):
+        self.db.execute(
+            """UPDATE products
+               SET name = ?, category_id = ?, low_stock_threshold = ?, purchase_price = ?, sell_price = ?
+               WHERE id = ?""",
+            (name, category_id, threshold, purchase_price, sell_price, product_id),
+        )
+        self.db.commit()
+
+    def archive_product(self, product_id):
+        self.db.execute("UPDATE products SET is_active = 0 WHERE id = ?", (product_id,))
+        self.db.commit()
+
+    def list_recent_batches(self, limit=15):
+        return self.db.execute("""
+            SELECT sb.*, p.name as product_name, c.name as category_name
+            FROM stock_batches sb
+            JOIN products p ON sb.product_id = p.id
+            JOIN categories c ON p.category_id = c.id
+            ORDER BY sb.created_at DESC, sb.id DESC
+            LIMIT ?
+        """, (limit,)).fetchall()
+
+    # ------------------------------------------
+    # Dispatch & Transfers
+    # ------------------------------------------
+    def execute_main_to_branch_dispatch(self, product_id, quantity, notes, actor_id, actor_name, actor_role):
+        prod = self.db.execute(
+            "SELECT id, name, purchase_price, sell_price FROM products WHERE id = ? AND is_active = 1",
+            (product_id,),
+        ).fetchone()
+        if not prod:
+            return False, "Product not found.", None
+
+        # Atomic check-and-deduct prevents negative Main stock even on concurrent clicks
+        cur = self.db.cursor()
+        cur.execute(
+            """UPDATE stock_levels
+               SET quantity = quantity - ?, updated_at = CURRENT_TIMESTAMP
+               WHERE product_id = ? AND location = 'main_warehouse' AND quantity >= ?""",
+            (quantity, product_id, quantity),
+        )
+        if cur.rowcount != 1:
+            src_row = self.db.execute(
+                "SELECT quantity FROM stock_levels WHERE product_id = ? AND location = 'main_warehouse'",
+                (product_id,),
+            ).fetchone()
+            avail = max(0, src_row['quantity'] if src_row else 0)
+            return False, f"Insufficient stock! Available at Main Warehouse: {avail} units. You requested {quantity}.", None
+
+        new_src_row = self.db.execute(
+            "SELECT quantity FROM stock_levels WHERE product_id = ? AND location = 'main_warehouse'",
+            (product_id,),
+        ).fetchone()
+        remaining_main = max(0, new_src_row['quantity'] if new_src_row else 0)
+
+        t_cursor = self.db.cursor()
+        t_cursor.execute(
+            """INSERT INTO stock_transfers
+               (product_id, from_location, to_location, quantity, status, unit_purchase_price, unit_sell_price, notes, created_by)
+               VALUES (?, 'main_warehouse', 'branch_warehouse', ?, 'pending', ?, ?, ?, ?)""",
+            (product_id, quantity, float(prod['purchase_price'] or 0), float(prod['sell_price'] or 0), notes, actor_id),
+        )
+        transfer_id = t_cursor.lastrowid
+        inv_num = generate_invoice_number('TR', transfer_id)
+        self.db.execute("UPDATE stock_transfers SET invoice_number = ? WHERE id = ?", (inv_num, transfer_id))
+
+        prod_name = prod['name']
+        self.db.execute(
+            """INSERT INTO notifications (transfer_id, from_user, to_role, message, notif_type, product_id)
+               VALUES (?, ?, 'user', ?, 'dispatch', ?)""",
+            (transfer_id, actor_id,
+             f"Main Warehouse dispatched {quantity} units of {prod_name} ({inv_num}). Please confirm receipt.",
+             product_id),
+        )
+
+        if actor_role == 'dispatcher':
+            self.create_admin_alert(
+                actor_id,
+                f"Warehouse Manager {actor_name} dispatched {quantity} units of {prod_name} to Branch ({inv_num}).",
+                notif_type='dispatch', transfer_id=transfer_id, product_id=product_id,
+            )
+
+        self.db.execute(
+            "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'DISPATCH', ?)",
+            (actor_id, f"Dispatched {quantity} units of {prod_name} Main -> Branch ({inv_num})"),
+        )
+        self.db.commit()
+
+        return True, f"Dispatched {quantity} units of {prod_name} to Branch Warehouse ({inv_num}).", {
+            'transfer_id': transfer_id,
+            'invoice_number': inv_num,
+            'product_name': prod_name,
+            'quantity': quantity,
+            'remaining_main': remaining_main,
+        }
+
+    def list_transfers(self, limit=50, to_location=None, statuses=None):
+        query = """
+            SELECT st.*, p.name as product_name, c.name as category_name,
+                   u1.name as creator_name, u2.name as receiver_name
+            FROM stock_transfers st
+            JOIN products p ON st.product_id = p.id
+            JOIN categories c ON p.category_id = c.id
+            LEFT JOIN users u1 ON st.created_by = u1.id
+            LEFT JOIN users u2 ON st.received_by = u2.id
+            WHERE 1=1
+        """
+        params = []
+        if to_location:
+            query += " AND st.to_location = ?"
+            params.append(to_location)
+        if statuses:
+            placeholders = ', '.join('?' for _ in statuses)
+            query += f" AND st.status IN ({placeholders})"
+            params.extend(statuses)
+        query += " ORDER BY COALESCE(st.received_at, st.created_at) DESC, st.id DESC LIMIT ?"
+        params.append(limit)
+        return self.db.execute(query, params).fetchall()
+
+    def _record_branch_receipt_in_daily_inventory(self, product_id, qty_received, user_id, new_branch_qty):
+        today_str = datetime.date.today().isoformat()
+        existing = self.db.execute(
+            "SELECT * FROM daily_inventory WHERE date = ? AND product_id = ?",
+            (today_str, product_id),
+        ).fetchone()
+
+        if existing:
+            new_day_rcv = max(0, int(existing['day_received']) + qty_received)
+            # Keep closing strictly aligned with actual branch_warehouse stock
+            sold_val = max(0, int(existing['sold']))
+            night_rcv = max(0, int(existing['night_received']))
+            computed_opening = max(0, new_branch_qty - new_day_rcv - night_rcv + sold_val)
+            self.db.execute("""
+                UPDATE daily_inventory
+                SET opening_stock = ?, day_received = ?, closing_stock = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+            """, (computed_opening, new_day_rcv, new_branch_qty, existing['id']))
+            return new_day_rcv + night_rcv
+
+        opening = max(0, new_branch_qty - qty_received)
+        self.db.execute("""
+            INSERT INTO daily_inventory (date, product_id, opening_stock, day_received, sold, night_received, closing_stock, notes, created_by)
+            VALUES (?, ?, ?, ?, 0, 0, ?, 'Auto-logged on receipt', ?)
+        """, (today_str, product_id, opening, qty_received, new_branch_qty, user_id))
+        return qty_received
+
+    def confirm_transfer_receive(self, transfer_id, action, notes, staff_id, staff_name, is_ephemeral_vercel=False):
+        transfer = self.db.execute(
+            "SELECT * FROM stock_transfers WHERE id = ?", (transfer_id,)
+        ).fetchone()
+        if not transfer:
+            msg = (
+                "Transfer dispatch record not found because Vercel temporary storage (/tmp) reset across containers. Connect MONGODB_URI in Vercel Settings."
+                if is_ephemeral_vercel
+                else "Transfer dispatch record not found."
+            )
+            return False, msg, None, 404
+
+        if transfer['status'] != 'pending':
+            msg = f"Dispatch #{transfer_id} has already been marked as {transfer['status'].replace('_', ' ')}."
+            return False, msg, None, 400
+
+        if action not in ('received', 'not_received'):
+            return False, "Invalid receipt action.", None, 400
+
+        # Atomic state transition so double-clicks never double-credit Branch stock
+        note_text = notes or ('Confirmed by staff' if action == 'received' else 'Reported NOT received by staff')
+        cur = self.db.cursor()
+        cur.execute(
+            """UPDATE stock_transfers
+               SET status = ?, received_by = ?, received_at = CURRENT_TIMESTAMP, notes = ?
+               WHERE id = ? AND status = 'pending'""",
+            (action, staff_id, note_text, transfer_id),
+        )
+        if cur.rowcount != 1:
+            return False, f"Dispatch #{transfer_id} was already processed.", None, 400
+
+        prod = self.db.execute("SELECT name FROM products WHERE id = ?", (transfer['product_id'],)).fetchone()
+        prod_name = prod['name'] if prod else "Item"
+        inv_num = transfer['invoice_number'] or f"TR-{transfer_id:04d}"
+
+        if action == 'received':
+            self.db.execute("""
+                INSERT INTO stock_levels (product_id, location, quantity, updated_at)
+                VALUES (?, 'branch_warehouse', ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(product_id, location) DO UPDATE SET
+                    quantity = CASE WHEN stock_levels.quantity < 0 THEN excluded.quantity ELSE stock_levels.quantity + excluded.quantity END,
+                    updated_at = CURRENT_TIMESTAMP
+            """, (transfer['product_id'], transfer['quantity']))
+
+            b_row = self.db.execute(
+                "SELECT quantity FROM stock_levels WHERE product_id = ? AND location = 'branch_warehouse'",
+                (transfer['product_id'],),
+            ).fetchone()
+            new_branch_qty = max(0, b_row['quantity'] if b_row else transfer['quantity'])
+
+            day_received_total = self._record_branch_receipt_in_daily_inventory(
+                transfer['product_id'], transfer['quantity'], staff_id, new_branch_qty
+            )
+
+            self.create_admin_alert(
+                staff_id,
+                f"Staff {staff_name} confirmed receipt of {transfer['quantity']} units of {prod_name} ({inv_num}).",
+                notif_type='delivery', transfer_id=transfer_id, product_id=transfer['product_id'],
+            )
+            self.db.execute(
+                "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'RECEIVE_STOCK', ?)",
+                (staff_id, f"Confirmed receipt of {transfer['quantity']} units of {prod_name} ({inv_num})"),
+            )
+            self.db.commit()
+
+            msg = f"Confirmed receipt of {transfer['quantity']} units of {prod_name}. Added to Branch Stock!"
+            return True, msg, {
+                'status': 'received',
+                'transfer_id': transfer_id,
+                'product_id': transfer['product_id'],
+                'quantity': transfer['quantity'],
+                'day_received': day_received_total,
+                'branch_stock': new_branch_qty,
+            }, 200
+
+        # action == 'not_received' -> restore Main stock atomically
+        self.db.execute("""
+            INSERT INTO stock_levels (product_id, location, quantity, updated_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(product_id, location) DO UPDATE SET
+                quantity = CASE WHEN stock_levels.quantity < 0 THEN excluded.quantity ELSE stock_levels.quantity + excluded.quantity END,
+                updated_at = CURRENT_TIMESTAMP
+        """, (transfer['product_id'], transfer['from_location'], transfer['quantity']))
+
+        self.create_admin_alert(
+            staff_id,
+            f"ALERT: Staff {staff_name} reported {transfer['quantity']} units of {prod_name} ({inv_num}) NOT received! Message: {notes}",
+            notif_type='delivery', transfer_id=transfer_id, product_id=transfer['product_id'],
+        )
+        self.db.execute(
+            "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'NOT_RECEIVED', ?)",
+            (staff_id, f"Reported {transfer['quantity']} units of {prod_name} NOT received ({inv_num}): {notes}"),
+        )
+        self.db.commit()
+
+        msg = f"Report submitted to Admin: {transfer['quantity']} units of {prod_name} marked as Not Received."
+        return True, msg, {
+            'status': 'not_received',
+            'transfer_id': transfer_id,
+        }, 200
+
+    # ------------------------------------------
+    # Daily Inventory, Staff Sold, Short Alert & Corrections
+    # ------------------------------------------
+    def _get_opening_stock_for_date(self, product_id, date_str):
+        today_str = datetime.date.today().isoformat()
+        if date_str >= today_str:
+            stock_row = self.db.execute(
+                "SELECT quantity FROM stock_levels WHERE product_id = ? AND location = 'branch_warehouse'",
+                (product_id,),
+            ).fetchone()
+            return max(0, stock_row['quantity'] if stock_row else 0)
+
+        prev_row = self.db.execute("""
+            SELECT closing_stock FROM daily_inventory
+            WHERE product_id = ? AND date < ?
+            ORDER BY date DESC LIMIT 1
+        """, (product_id, date_str)).fetchone()
+        if prev_row:
+            return max(0, prev_row['closing_stock'])
+
+        stock_row = self.db.execute(
+            "SELECT quantity FROM stock_levels WHERE product_id = ? AND location = 'branch_warehouse'",
+            (product_id,),
+        ).fetchone()
+        return max(0, stock_row['quantity'] if stock_row else 0)
+
+    def get_inventory_view_rows(self, date_str):
+        products = self.db.execute("""
+            SELECT p.id, p.name, p.category_id, p.low_stock_threshold, c.name as category_name
+            FROM products p
+            JOIN categories c ON p.category_id = c.id
+            WHERE p.is_active = 1
+            ORDER BY c.display_order, p.name
+        """).fetchall()
+
+        inventory_data = []
+        for p in products:
+            row = self.db.execute(
+                "SELECT * FROM daily_inventory WHERE date = ? AND product_id = ?",
+                (date_str, p['id']),
+            ).fetchone()
+            if row:
+                inventory_data.append({
+                    'product_id': p['id'],
+                    'product_name': p['name'],
+                    'category_id': p['category_id'],
+                    'category_name': p['category_name'],
+                    'low_stock_threshold': p['low_stock_threshold'],
+                    'opening_stock': max(0, row['opening_stock']),
+                    'day_received': max(0, row['day_received']),
+                    'sold': max(0, row['sold']),
+                    'night_received': max(0, row['night_received']),
+                    'closing_stock': max(0, row['closing_stock']),
+                    'notes': row['notes'] or '',
+                })
+            else:
+                opening_stock = self._get_opening_stock_for_date(p['id'], date_str)
+                inventory_data.append({
+                    'product_id': p['id'],
+                    'product_name': p['name'],
+                    'category_id': p['category_id'],
+                    'category_name': p['category_name'],
+                    'low_stock_threshold': p['low_stock_threshold'],
+                    'opening_stock': opening_stock,
+                    'day_received': 0,
+                    'sold': 0,
+                    'night_received': 0,
+                    'closing_stock': opening_stock,
+                    'notes': '',
+                })
+        return products, inventory_data
+
+    def save_admin_daily_inventory(self, date_str, items, actor_id, actor_role, actor_name):
+        prod_names = {r['id']: r['name'] for r in self.db.execute("SELECT id, name FROM products").fetchall()}
+        validated = []
+        for item in items:
+            prod_id = int(item['product_id'])
+            opening = max(0, int(item.get('opening_stock', 0)))
+            day_rcv = max(0, int(item.get('day_received', 0)))
+            sold = max(0, int(item.get('sold', 0)))
+            night_rcv = max(0, int(item.get('night_received', 0)))
+            notes = item.get('notes', '')
+            avail = opening + day_rcv + night_rcv
+            closing = avail - sold
+            if closing < 0:
+                pname = prod_names.get(prod_id, f'Product #{prod_id}')
+                return False, f"Cannot save negative closing stock for {pname} (Available: {avail}, Sold: {sold})."
+            validated.append((prod_id, opening, day_rcv, sold, night_rcv, closing, notes))
+
+        today_str = datetime.date.today().isoformat()
+        for prod_id, opening, day_rcv, sold, night_rcv, closing, notes in validated:
+            existing_inv = self.db.execute(
+                "SELECT sold FROM daily_inventory WHERE date = ? AND product_id = ?",
+                (date_str, prod_id),
+            ).fetchone()
+            prev_sold = existing_inv['sold'] if existing_inv else 0
+            delta_sold = max(0, sold - prev_sold)
+
+            self.db.execute("""
+                INSERT INTO daily_inventory (date, product_id, opening_stock, day_received, sold, night_received, closing_stock, notes, created_by, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(date, product_id) DO UPDATE SET
+                    opening_stock = excluded.opening_stock,
+                    day_received = excluded.day_received,
+                    sold = excluded.sold,
+                    night_received = excluded.night_received,
+                    closing_stock = excluded.closing_stock,
+                    notes = excluded.notes,
+                    updated_at = CURRENT_TIMESTAMP
+            """, (date_str, prod_id, opening, day_rcv, sold, night_rcv, closing, notes, actor_id))
+
+            if date_str >= today_str:
+                self.db.execute("""
+                    INSERT INTO stock_levels (product_id, location, quantity, updated_at)
+                    VALUES (?, 'branch_warehouse', ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(product_id, location) DO UPDATE SET
+                        quantity = excluded.quantity,
+                        updated_at = CURRENT_TIMESTAMP
+                """, (prod_id, closing))
+
+            if delta_sold > 0:
+                self._consume_product_batches(prod_id, delta_sold)
+
+        if actor_role != 'admin':
+            self.create_admin_alert(actor_id, f"Staff {actor_name} updated daily inventory for {date_str}.", notif_type='sales')
+
+        self.db.commit()
+        return True, f"Inventory for {date_str} saved permanently to history."
+
+    def get_user_dashboard_data(self, today_str):
+        all_products = self.list_products_with_stock()
+        today_inv_rows = self.db.execute(
+            "SELECT * FROM daily_inventory WHERE date = ?", (today_str,)
+        ).fetchall()
+        today_inv_map = {r['product_id']: r for r in today_inv_rows}
+
+        stock_rows = []
+        total_sold_today = 0
+        for p in all_products:
+            actual_branch = max(0, int(p['branch_stock']))
+            inv = today_inv_map.get(p['id'])
+            if inv:
+                received_today = max(0, int(inv['day_received'])) + max(0, int(inv['night_received']))
+                sold_today = max(0, int(inv['sold']))
+                # Keep displayed opening + received - sold consistent with real branch_stock
+                opening = max(0, actual_branch - received_today + sold_today)
+                remaining = actual_branch
+            else:
+                opening = actual_branch
+                received_today = 0
+                sold_today = 0
+                remaining = actual_branch
+
+            total_sold_today += sold_today
+            stock_rows.append({
+                'id': p['id'],
+                'name': p['name'],
+                'category_id': p['category_id'],
+                'category_name': p['category_name'],
+                'low_stock_threshold': p['low_stock_threshold'],
+                'opening': opening,
+                'received_today': received_today,
+                'sold_today': sold_today,
+                'remaining': remaining,
+                'branch_stock': actual_branch,
+            })
+
+        pending_transfers = self.list_transfers(limit=50, to_location='branch_warehouse', statuses=['pending'])
+        categories = self.list_categories()
+        return all_products, stock_rows, pending_transfers, categories, total_sold_today
+
+    def save_staff_sold(self, today_str, items, staff_id, staff_name):
+        prod_rows = {
+            r['id']: r
+            for r in self.db.execute("""
+                SELECT p.id, p.name,
+                       COALESCE(MAX(CASE WHEN sl.location = 'branch_warehouse' THEN sl.quantity END), 0) as branch_stock
+                FROM products p
+                LEFT JOIN stock_levels sl ON p.id = sl.product_id
+                WHERE p.is_active = 1
+                GROUP BY p.id, p.name
+            """).fetchall()
+        }
+
+        staged = []
+        for item in items:
+            prod_id = int(item['product_id'])
+            sold = int(item.get('sold', 0))
+            if sold < 0:
+                return False, "Sold quantity cannot be negative.", None, 400
+            prod_info = prod_rows.get(prod_id)
+            if not prod_info:
+                return False, f"Product #{prod_id} not found.", None, 404
+
+            actual_branch = max(0, int(prod_info['branch_stock'] or 0))
+            existing = self.db.execute(
+                "SELECT * FROM daily_inventory WHERE date = ? AND product_id = ?",
+                (today_str, prod_id),
+            ).fetchone()
+
+            if existing:
+                day_rcv = max(0, int(existing['day_received']))
+                night_rcv = max(0, int(existing['night_received']))
+                prev_sold = max(0, int(existing['sold']))
+                opening = max(0, actual_branch - day_rcv - night_rcv + prev_sold)
+            else:
+                day_rcv = 0
+                night_rcv = 0
+                prev_sold = 0
+                opening = actual_branch
+
+            avail = opening + day_rcv + night_rcv
+            if sold > avail:
+                return (
+                    False,
+                    f"Cannot sell {sold} units of {prod_info['name']} — only {avail} unit(s) available in Branch!",
+                    None,
+                    400,
+                )
+
+            closing = avail - sold
+            delta_sold = max(0, sold - prev_sold)
+            staged.append((prod_id, opening, day_rcv, sold, night_rcv, closing, delta_sold))
+
+        updated_summary = []
+        for prod_id, opening, day_rcv, sold, night_rcv, closing, delta_sold in staged:
+            self.db.execute("""
+                INSERT INTO daily_inventory (date, product_id, opening_stock, day_received, sold, night_received, closing_stock, notes, created_by, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'Staff night closing sold', ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(date, product_id) DO UPDATE SET
+                    opening_stock = excluded.opening_stock,
+                    day_received = excluded.day_received,
+                    sold = excluded.sold,
+                    night_received = excluded.night_received,
+                    closing_stock = excluded.closing_stock,
+                    updated_at = CURRENT_TIMESTAMP
+            """, (today_str, prod_id, opening, day_rcv, sold, night_rcv, closing, staff_id))
+
+            self.db.execute("""
+                INSERT INTO stock_levels (product_id, location, quantity, updated_at)
+                VALUES (?, 'branch_warehouse', ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(product_id, location) DO UPDATE SET
+                    quantity = excluded.quantity,
+                    updated_at = CURRENT_TIMESTAMP
+            """, (prod_id, closing))
+
+            if delta_sold > 0:
+                self._consume_product_batches(prod_id, delta_sold)
+
+            updated_summary.append({'product_id': prod_id, 'sold': sold, 'remaining': closing})
+
+        self.create_admin_alert(
+            staff_id,
+            f"Staff {staff_name} saved daily sold counts for {today_str} ({len(updated_summary)} product(s) updated).",
+            notif_type='sales',
+        )
+        self.db.execute(
+            "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'STAFF_SOLD', ?)",
+            (staff_id, f"Updated daily sold counts for {today_str} ({len(updated_summary)} items)"),
+        )
+        self.db.commit()
+        return True, f"Saved sold counts for {len(updated_summary)} item(s) into Admin History.", updated_summary, 200
+
+    def send_staff_short_alert(self, product_id, note, staff_id, staff_name):
+        prod = self.db.execute(
+            "SELECT id, name FROM products WHERE id = ? AND is_active = 1", (product_id,)
+        ).fetchone()
+        if not prod:
+            return False, "Product not found", 0, 404
+
+        b_row = self.db.execute(
+            "SELECT quantity FROM stock_levels WHERE product_id = ? AND location = 'branch_warehouse'",
+            (product_id,),
+        ).fetchone()
+        branch_qty = max(0, b_row['quantity'] if b_row else 0)
+
+        alert_msg = (
+            f"SHORTAGE ALERT: Staff {staff_name} flagged {prod['name']} as short — "
+            f"Current Branch Stock on hand: {branch_qty} units."
+        )
+        if note:
+            alert_msg += f" Note: {note}"
+
+        self.create_admin_alert(staff_id, alert_msg, notif_type='shortage', product_id=product_id)
+        self.db.execute(
+            "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'SHORT_ALERT', ?)",
+            (staff_id, alert_msg),
+        )
+        self.db.commit()
+        reply_msg = f"Shortage alert sent to Admin for {prod['name']} (Branch stock: {branch_qty} units)."
+        return True, reply_msg, branch_qty, 200
+
+    def apply_stock_correction(self, product_id, location, new_quantity, reason, admin_id):
+        row = self.db.execute(
+            "SELECT quantity FROM stock_levels WHERE product_id = ? AND location = ?",
+            (product_id, location),
+        ).fetchone()
+        old_quantity = max(0, row['quantity'] if row else 0)
+
+        self.db.execute("""
+            INSERT INTO stock_levels (product_id, location, quantity, updated_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(product_id, location) DO UPDATE SET
+                quantity = excluded.quantity,
+                updated_at = CURRENT_TIMESTAMP
+        """, (product_id, location, new_quantity))
+
+        self.db.execute("""
+            INSERT INTO stock_corrections (product_id, location, old_quantity, new_quantity, reason, created_by)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (product_id, location, old_quantity, new_quantity, reason, admin_id))
+
+        # Keep today's daily_inventory aligned whenever branch stock is manually corrected
+        if location == 'branch_warehouse':
+            today_str = datetime.date.today().isoformat()
+            inv = self.db.execute(
+                "SELECT * FROM daily_inventory WHERE date = ? AND product_id = ?",
+                (today_str, product_id),
+            ).fetchone()
+            if inv:
+                day_rcv = max(0, int(inv['day_received']))
+                night_rcv = max(0, int(inv['night_received']))
+                sold_val = max(0, int(inv['sold']))
+                new_opening = max(0, new_quantity - day_rcv - night_rcv + sold_val)
+                self.db.execute("""
+                    UPDATE daily_inventory
+                    SET opening_stock = ?, closing_stock = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                """, (new_opening, new_quantity, inv['id']))
+
+        prod = self.db.execute("SELECT name FROM products WHERE id = ?", (product_id,)).fetchone()
+        prod_name = prod['name'] if prod else f"ID {product_id}"
+        self.db.execute(
+            "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'CORRECTION', ?)",
+            (admin_id, f"Corrected {prod_name} at {location} from {old_quantity} to {new_quantity}. Reason: {reason}"),
+        )
+
+        self._sync_batches_with_total_stock(product_id)
+        self.db.commit()
+        return prod_name, old_quantity
+
+    def list_corrections(self, limit=50):
+        return self.db.execute("""
+            SELECT sc.*, p.name as product_name, c.name as category_name, u.name as creator_name
+            FROM stock_corrections sc
+            JOIN products p ON sc.product_id = p.id
+            JOIN categories c ON p.category_id = c.id
+            LEFT JOIN users u ON sc.created_by = u.id
+            ORDER BY sc.created_at DESC
+            LIMIT ?
+        """, (limit,)).fetchall()
+
+    # ------------------------------------------
+    # History, Invoices & Settings
+    # ------------------------------------------
+    def query_history_data(self, from_date='', to_date='', category_id=None):
+        inv_query = """
+            SELECT di.*, p.name as product_name, p.sell_price, p.purchase_price,
+                   c.name as category_name, u.name as creator_name
+            FROM daily_inventory di
+            JOIN products p ON di.product_id = p.id
+            JOIN categories c ON p.category_id = c.id
+            LEFT JOIN users u ON di.created_by = u.id
+            WHERE 1=1
+        """
+        inv_params = []
+        if from_date:
+            inv_query += " AND di.date >= ?"
+            inv_params.append(from_date)
+        if to_date:
+            inv_query += " AND di.date <= ?"
+            inv_params.append(to_date)
+        if category_id:
+            inv_query += " AND p.category_id = ?"
+            inv_params.append(category_id)
+        inv_query += " ORDER BY di.date DESC, c.display_order, p.name LIMIT 300"
+        inventory_records = self.db.execute(inv_query, inv_params).fetchall()
+
+        trans_query = """
+            SELECT st.*, p.name as product_name, c.name as category_name,
+                   u1.name as creator_name, u2.name as receiver_name
+            FROM stock_transfers st
+            JOIN products p ON st.product_id = p.id
+            JOIN categories c ON p.category_id = c.id
+            LEFT JOIN users u1 ON st.created_by = u1.id
+            LEFT JOIN users u2 ON st.received_by = u2.id
+            WHERE 1=1
+        """
+        trans_params = []
+        if from_date:
+            trans_query += " AND DATE(st.created_at) >= ?"
+            trans_params.append(from_date)
+        if to_date:
+            trans_query += " AND DATE(st.created_at) <= ?"
+            trans_params.append(to_date)
+        if category_id:
+            trans_query += " AND p.category_id = ?"
+            trans_params.append(category_id)
+        trans_query += " ORDER BY st.created_at DESC LIMIT 300"
+        transfer_records = self.db.execute(trans_query, trans_params).fetchall()
+
+        corr_query = """
+            SELECT sc.*, p.name as product_name, c.name as category_name, u.name as creator_name
+            FROM stock_corrections sc
+            JOIN products p ON sc.product_id = p.id
+            JOIN categories c ON p.category_id = c.id
+            LEFT JOIN users u ON sc.created_by = u.id
+            WHERE 1=1
+        """
+        corr_params = []
+        if from_date:
+            corr_query += " AND DATE(sc.created_at) >= ?"
+            corr_params.append(from_date)
+        if to_date:
+            corr_query += " AND DATE(sc.created_at) <= ?"
+            corr_params.append(to_date)
+        if category_id:
+            corr_query += " AND p.category_id = ?"
+            corr_params.append(category_id)
+        corr_query += " ORDER BY sc.created_at DESC LIMIT 300"
+        correction_records = self.db.execute(corr_query, corr_params).fetchall()
+
+        batch_query = """
+            SELECT sb.*, p.name as product_name, c.name as category_name, u.name as creator_name
+            FROM stock_batches sb
+            JOIN products p ON sb.product_id = p.id
+            JOIN categories c ON p.category_id = c.id
+            LEFT JOIN users u ON sb.created_by = u.id
+            WHERE 1=1
+        """
+        batch_params = []
+        if from_date:
+            batch_query += " AND DATE(sb.created_at) >= ?"
+            batch_params.append(from_date)
+        if to_date:
+            batch_query += " AND DATE(sb.created_at) <= ?"
+            batch_params.append(to_date)
+        if category_id:
+            batch_query += " AND p.category_id = ?"
+            batch_params.append(category_id)
+        batch_query += " ORDER BY sb.created_at DESC, sb.id DESC LIMIT 300"
+        batch_records = self.db.execute(batch_query, batch_params).fetchall()
+
+        short_items = self.list_products_with_stock(category_id=category_id, low_stock_only=True)
+        return inventory_records, transfer_records, correction_records, batch_records, short_items
+
+    def query_user_history(self, from_date='', to_date='', category_id=None):
+        inv_query = """
+            SELECT di.*, p.name as product_name, c.name as category_name
+            FROM daily_inventory di
+            JOIN products p ON di.product_id = p.id
+            JOIN categories c ON p.category_id = c.id
+            WHERE 1=1
+        """
+        inv_params = []
+        if from_date:
+            inv_query += " AND di.date >= ?"
+            inv_params.append(from_date)
+        if to_date:
+            inv_query += " AND di.date <= ?"
+            inv_params.append(to_date)
+        if category_id:
+            inv_query += " AND p.category_id = ?"
+            inv_params.append(category_id)
+        inv_query += " ORDER BY di.date DESC LIMIT 150"
+        inventory_records = self.db.execute(inv_query, inv_params).fetchall()
+
+        trans_query = """
+            SELECT st.*, p.name as product_name, c.name as category_name
+            FROM stock_transfers st
+            JOIN products p ON st.product_id = p.id
+            JOIN categories c ON p.category_id = c.id
+            WHERE st.to_location = 'branch_warehouse'
+        """
+        trans_params = []
+        if from_date:
+            trans_query += " AND DATE(st.created_at) >= ?"
+            trans_params.append(from_date)
+        if to_date:
+            trans_query += " AND DATE(st.created_at) <= ?"
+            trans_params.append(to_date)
+        if category_id:
+            trans_query += " AND p.category_id = ?"
+            trans_params.append(category_id)
+        trans_query += " ORDER BY st.created_at DESC LIMIT 150"
+        transfer_records = self.db.execute(trans_query, trans_params).fetchall()
+        return inventory_records, transfer_records
+
+    def get_invoice_payload(self, inv_type, record_id):
+        if inv_type == 'transfer':
+            t = self.db.execute("""
+                SELECT st.*, p.name as product_name, c.name as category_name,
+                       u1.name as creator_name, u2.name as receiver_name
+                FROM stock_transfers st
+                JOIN products p ON st.product_id = p.id
+                JOIN categories c ON p.category_id = c.id
+                LEFT JOIN users u1 ON st.created_by = u1.id
+                LEFT JOIN users u2 ON st.received_by = u2.id
+                WHERE st.id = ?
+            """, (record_id,)).fetchone()
+            if not t:
+                return None
+            inv_num = t['invoice_number'] or f"TR-{t['id']:04d}"
+            qty = int(t['quantity'])
+            p_price = float(t['unit_purchase_price'] or 0)
+            s_price = float(t['unit_sell_price'] or 0)
+            return {
+                'title': 'Dispatch Transfer Invoice',
+                'invoice_number': inv_num,
+                'inv_type': 'transfer',
+                'record_id': record_id,
+                'meta': [
+                    ('Date', _str_ts(t['created_at'])[:16]),
+                    ('From', t['from_location'].replace('_', ' ').title()),
+                    ('To', t['to_location'].replace('_', ' ').title()),
+                    ('Status', t['status'].replace('_', ' ').title()),
+                    ('Dispatched By', t['creator_name'] or '-'),
+                    ('Confirmed By', t['receiver_name'] or 'Pending'),
+                    ('Notes', t['notes'] or '-'),
+                ],
+                'items': [{
+                    'name': t['product_name'],
+                    'category': t['category_name'],
+                    'quantity': qty,
+                    'purchase_price': p_price,
+                    'sell_price': s_price,
+                    'line_purchase': qty * p_price,
+                    'line_sell': qty * s_price,
+                }],
+                'total_purchase': qty * p_price,
+                'total_sell': qty * s_price,
+            }
+
+        b = self.db.execute("""
+            SELECT sb.*, p.name as product_name, c.name as category_name, u.name as creator_name
+            FROM stock_batches sb
+            JOIN products p ON sb.product_id = p.id
+            JOIN categories c ON p.category_id = c.id
+            LEFT JOIN users u ON sb.created_by = u.id
+            WHERE sb.id = ?
+        """, (record_id,)).fetchone()
+        if not b:
+            return None
+        inv_num = b['invoice_number'] or f"PO-{b['id']:04d}"
+        qty = int(b['quantity_added'])
+        p_price = float(b['purchase_price'] or 0)
+        s_price = float(b['sell_price'] or 0)
+        return {
+            'title': 'Main Warehouse Stock-In Invoice',
+            'invoice_number': inv_num,
+            'inv_type': 'batch',
+            'record_id': record_id,
+            'meta': [
+                ('Date', _str_ts(b['created_at'])[:16]),
+                ('Warehouse', 'Main Warehouse'),
+                ('Expiry Date', b['expiry_date']),
+                ('Added By', b['creator_name'] or '-'),
+                ('Notes', b['notes'] or '-'),
+            ],
+            'items': [{
+                'name': b['product_name'],
+                'category': b['category_name'],
+                'quantity': qty,
+                'purchase_price': p_price,
+                'sell_price': s_price,
+                'line_purchase': qty * p_price,
+                'line_sell': qty * s_price,
+            }],
+            'total_purchase': qty * p_price,
+            'total_sell': qty * s_price,
+        }
+
+    def get_smtp_config(self):
+        rows = self.db.execute("SELECT setting_key, setting_value FROM app_settings").fetchall()
+        saved = {r['setting_key']: r['setting_value'] for r in rows}
+        return {
+            'smtp_host': saved.get('smtp_host') or os.environ.get('SMTP_HOST', 'smtp.gmail.com'),
+            'smtp_port': saved.get('smtp_port') or os.environ.get('SMTP_PORT', '587'),
+            'smtp_user': saved.get('smtp_user') or os.environ.get('SMTP_USER', ''),
+            'smtp_pass': saved.get('smtp_pass') or os.environ.get('SMTP_PASS', ''),
+            'smtp_from': saved.get('smtp_from') or os.environ.get('SMTP_FROM', ''),
+        }
+
+    def save_smtp_config(self, values_map):
+        for k, val in values_map.items():
+            if k == 'smtp_pass' and not val:
+                continue
+            self.db.execute("""
+                INSERT INTO app_settings (setting_key, setting_value)
+                VALUES (?, ?)
+                ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value
+            """, (k, val))
+        self.db.commit()

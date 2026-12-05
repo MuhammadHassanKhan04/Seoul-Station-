@@ -1,6 +1,6 @@
 """
 Seoul Station Stock Management System - Database Module
-Supports shared PostgreSQL (via DATABASE_URL / POSTGRES_URL for cloud/Vercel)
+Supports shared MongoDB (MONGODB_URI / MONGO_URL), PostgreSQL (DATABASE_URL / POSTGRES_URL),
 and automatic SQLite fallback for local usage.
 """
 
@@ -11,6 +11,32 @@ import tempfile
 import datetime
 from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
 from werkzeug.security import generate_password_hash
+
+
+def _resolve_mongo_url():
+    """Finds MongoDB connection string across standard and Vercel Marketplace env var names."""
+    candidates = [
+        'MONGODB_URI',
+        'MONGO_URI',
+        'MONGO_URL',
+        'MONGODB_URL',
+    ]
+    raw = ''
+    for key in candidates:
+        val = os.environ.get(key, '').strip()
+        if val:
+            raw = val
+            break
+
+    if not raw:
+        for key, val in sorted(os.environ.items()):
+            if (key.endswith('_MONGODB_URI') or key.endswith('_MONGO_URI') or key.endswith('_MONGO_URL')) and val.strip():
+                raw = val.strip()
+                break
+
+    if raw.startswith(('mongodb://', 'mongodb+srv://')):
+        return raw
+    return ''
 
 
 def _resolve_database_url():
@@ -30,7 +56,6 @@ def _resolve_database_url():
             break
 
     if not raw:
-        # Support prefixed variables from Vercel Marketplace integrations (e.g. STORAGE_DATABASE_URL)
         for key, val in sorted(os.environ.items()):
             if (key.endswith('_DATABASE_URL') or key.endswith('_POSTGRES_URL')) and val.strip():
                 raw = val.strip()
@@ -45,7 +70,6 @@ def _resolve_database_url():
     if not raw.startswith('postgresql://'):
         return raw
 
-    # Strip libpq-incompatible query parameters (e.g. Prisma's pgbouncer=true)
     parsed = urlparse(raw)
     if parsed.query:
         filtered_qs = [
@@ -56,20 +80,62 @@ def _resolve_database_url():
     return raw
 
 
+MONGODB_URI = _resolve_mongo_url()
+USE_MONGO = bool(MONGODB_URI)
 DATABASE_URL = _resolve_database_url()
-USE_POSTGRES = DATABASE_URL.startswith('postgresql://')
+USE_POSTGRES = (not USE_MONGO) and DATABASE_URL.startswith('postgresql://')
+USE_EXTERNAL_DB = USE_MONGO or USE_POSTGRES
 IS_VERCEL = bool(os.environ.get('VERCEL') or os.environ.get('VERCEL_ENV'))
 
-if USE_POSTGRES:
+if USE_MONGO:
+    DB_PATH = MONGODB_URI
+elif USE_POSTGRES:
     DB_PATH = DATABASE_URL
 elif IS_VERCEL:
     DB_PATH = os.path.join(tempfile.gettempdir(), 'seoul_station.db')
 else:
     DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'seoul_station.db')
 
+SEED_CATEGORIES = [
+    ('Ramen', 1),
+    ('Drinks', 2),
+    ('Condiments', 3),
+    ('Snacks', 4),
+]
+
+SEED_PRODUCTS = {
+    'Ramen': [
+        'ROSE CARBONARA', 'CARBONARA', 'CHEESE', 'CREAMY CARBONARA',
+        'HABANERO LIME', 'HOT CHICKEN', '2X', '3X', 'JJAJANG',
+        'KIMCHI RAMEN', 'QUATTRO CHEESE', 'SAMYANG SPICY',
+        'SAMYANG EXTRA SPICY', 'SHIN RAMEN', 'STEW TYPE',
+        'HOT POT BROTH', 'HOT POT NOODLE', 'INSTANT NOODLE',
+        'HWA RAMEN', 'VOLCANO CHICKEN', 'OTOKI STIRFRY',
+        'OTOKI CHEDAR CHEESE', 'OTOKI CHEESE', 'OTOKI JIN SPICY',
+        'OTOKI JIN MILD', 'COCONUT BROTH',
+    ],
+    'Drinks': [
+        'BOBA DRINK', 'OKF COFFEE CAN', 'OKF REGULAR COFFEE',
+        'OKF LARGE COFFEE', 'OKF SPARKLING DRINK', 'WATER', 'ICE CUPS',
+    ],
+    'Condiments': [
+        'BOLOGNA SLICE', 'BROCCOLI', 'CHILLI OIL', 'CORN DOG ALL CHEESE',
+        'CORNDOG CHEESE SAUSAGE', 'CORNS', 'DUMPLINGS', 'EGGS', 'KIMBAP',
+        'KIMCHI', 'KOREAN CHICKEN CHILLI', 'MOZZARELLA CRUSH CHEESE',
+        'RICE CAKE', 'SAUSAGE', 'SHITAKI MUSHROOMS', 'SLICED CORN',
+        'SPRING ONION', 'WHITE CHEESE SLICE', 'YELLOW CHEESE SLICE',
+        'SESAME SEEDS', 'OLIVES', 'BEEF SAUSAGE', 'BEEF MORTADELLA',
+        'PEPPERONI', 'WHITE MUSHROOMS',
+    ],
+    'Snacks': [
+        'CHOCO LAKE KUNAFA', 'DIAMOND TWIST BISCO',
+        'DIAMOND TWIST BONELLO', 'DIAMOND TWIST PISTACIO',
+    ],
+}
+
 
 class FlexRow(dict):
-    """Dict-like row that also supports integer indexing like sqlite3.Row."""
+    """Dict-like row that supports attribute-style lookup via key and integer indexing like sqlite3.Row."""
 
     def __init__(self, data):
         cleaned = {}
@@ -95,16 +161,15 @@ class PgCursorWrapper:
     def __init__(self, cur):
         self._cur = cur
         self.lastrowid = None
+        self.rowcount = 0
 
     @staticmethod
     def _translate_sql(sql):
-        # Convert INSERT OR IGNORE INTO ... -> INSERT INTO ... ON CONFLICT DO NOTHING
         is_insert_or_ignore = bool(re.match(r'^\s*INSERT\s+OR\s+IGNORE\s+INTO\b', sql, re.IGNORECASE))
         if is_insert_or_ignore:
             sql = re.sub(r'^\s*INSERT\s+OR\s+IGNORE\s+INTO\b', 'INSERT INTO', sql, count=1, flags=re.IGNORECASE)
             sql = sql.rstrip().rstrip(';') + ' ON CONFLICT DO NOTHING'
 
-        # Replace ? parameter placeholders with %s
         sql = sql.replace('?', '%s')
         return sql
 
@@ -121,6 +186,7 @@ class PgCursorWrapper:
             translated = translated.rstrip().rstrip(';') + ' RETURNING id'
 
         self._cur.execute(translated, tuple(params) if params else None)
+        self.rowcount = self._cur.rowcount
         if needs_id:
             row = self._cur.fetchone()
             self.lastrowid = row['id'] if row else None
@@ -159,7 +225,11 @@ class PgConnectionWrapper:
 
 
 def get_db():
-    """Returns a database connection (PostgreSQL if DATABASE_URL set, else SQLite)."""
+    """Returns raw SQL connection (for SQLite/PostgreSQL). In MongoDB mode, returns active Mongo database wrapper."""
+    if USE_MONGO:
+        import mongo_store
+        return mongo_store.get_mongo_db()
+
     if USE_POSTGRES:
         import psycopg2
         conn = psycopg2.connect(DATABASE_URL)
@@ -172,11 +242,25 @@ def get_db():
     return conn
 
 
+def get_store(conn=None):
+    """Returns unified repository store for active database backend (MongoDB, PostgreSQL, or SQLite)."""
+    if USE_MONGO:
+        import mongo_store
+        return mongo_store.MongoStore()
+    import sql_store
+    return sql_store.SqlStore(conn or get_db())
+
+
 _SCHEMA_READY = False
 
 
 def ensure_schema_updates():
-    """Safely migrates existing SQLite/PostgreSQL databases without losing any data."""
+    """Safely migrates existing SQLite/PostgreSQL/MongoDB databases without losing any data."""
+    if USE_MONGO:
+        import mongo_store
+        mongo_store.ensure_indexes()
+        return
+
     conn = get_db()
     if USE_POSTGRES:
         conn.execute("""CREATE TABLE IF NOT EXISTS stock_batches (
@@ -197,12 +281,9 @@ def ensure_schema_updates():
             setting_key TEXT PRIMARY KEY,
             setting_value TEXT
         )""")
-        # Update users role check to include dispatcher
         conn.execute("ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check")
         conn.execute("ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'dispatcher', 'user'))")
-        # Allow nullable transfer_id in notifications for non-transfer alerts
         conn.execute("ALTER TABLE notifications ALTER COLUMN transfer_id DROP NOT NULL")
-        # Safely add new columns
         pg_alters = [
             "ALTER TABLE products ADD COLUMN IF NOT EXISTS purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0",
             "ALTER TABLE products ADD COLUMN IF NOT EXISTS sell_price DOUBLE PRECISION NOT NULL DEFAULT 0",
@@ -221,7 +302,6 @@ def ensure_schema_updates():
         conn.close()
         return
 
-    # SQLite migrations
     conn.execute("""CREATE TABLE IF NOT EXISTS stock_batches (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         product_id INTEGER NOT NULL,
@@ -263,7 +343,6 @@ def ensure_schema_updates():
         if not _has_col(tbl, col):
             conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {definition}")
 
-    # Migrate users table CHECK constraint if 'dispatcher' is not allowed yet
     user_sql_row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='users'"
     ).fetchone()
@@ -286,7 +365,6 @@ def ensure_schema_updates():
         """)
         conn.execute("PRAGMA foreign_keys = ON")
 
-    # Migrate notifications table if transfer_id is still NOT NULL
     notif_cols = conn.execute("PRAGMA table_info(notifications)").fetchall()
     transfer_col = next((c for c in notif_cols if c['name'] == 'transfer_id'), None)
     if transfer_col and transfer_col['notnull'] == 1:
@@ -319,16 +397,22 @@ def ensure_schema_updates():
 
 
 def ensure_db_ready():
-    """Initializes schema and seeds data if tables are missing."""
+    """Initializes schema/indexes and seeds data if missing."""
     global _SCHEMA_READY
+    if _SCHEMA_READY:
+        return
+
+    if USE_MONGO:
+        import mongo_store
+        mongo_store.ensure_indexes()
+        mongo_store.seed_initial_data()
+        _SCHEMA_READY = True
+        return
+
     if USE_POSTGRES:
-        if _SCHEMA_READY:
-            return
         try:
             conn = get_db()
-            row = conn.execute(
-                "SELECT to_regclass('public.users') AS tbl"
-            ).fetchone()
+            row = conn.execute("SELECT to_regclass('public.users') AS tbl").fetchone()
             conn.close()
             if not row or row['tbl'] is None:
                 init_db()
@@ -358,13 +442,18 @@ def ensure_db_ready():
     if needs_init:
         init_db()
         seed_data()
-    elif not _SCHEMA_READY:
+    else:
         ensure_schema_updates()
     _SCHEMA_READY = True
 
 
 def reset_all_stock(conn=None):
     """Resets all stock quantities to 0 and clears transactional history while keeping users & products."""
+    if USE_MONGO:
+        import mongo_store
+        mongo_store.MongoStore().reset_all_stock()
+        return
+
     own_conn = conn is None
     if own_conn:
         conn = get_db()
@@ -381,7 +470,12 @@ def reset_all_stock(conn=None):
 
 
 def init_db():
-    """Creates all tables if they don't exist."""
+    """Creates all tables/indexes if they don't exist."""
+    if USE_MONGO:
+        import mongo_store
+        mongo_store.ensure_indexes()
+        return
+
     conn = get_db()
 
     if USE_POSTGRES:
@@ -642,11 +736,15 @@ def init_db():
 
 
 def seed_data():
-    """Inserts default admin, categories, products, and initial stock levels."""
+    """Inserts default admin, categories, products, and initial zero stock levels."""
+    if USE_MONGO:
+        import mongo_store
+        mongo_store.seed_initial_data()
+        return
+
     conn = get_db()
     cursor = conn.cursor()
 
-    # --- Default Admin ---
     cursor.execute("SELECT id FROM users WHERE email = ?", ('admin@seoulstation.com',))
     if cursor.fetchone() is None:
         cursor.execute(
@@ -660,57 +758,18 @@ def seed_data():
             ),
         )
 
-    # --- Categories ---
-    categories = [
-        ('Ramen', 1),
-        ('Drinks', 2),
-        ('Condiments', 3),
-        ('Snacks', 4),
-    ]
-    for name, order in categories:
+    for name, order in SEED_CATEGORIES:
         cursor.execute(
             "INSERT OR IGNORE INTO categories (name, display_order) VALUES (?, ?)",
             (name, order),
         )
 
-    # Fetch category IDs
     cursor.execute("SELECT id, name FROM categories")
     cat_map = {row[1]: row[0] for row in cursor.fetchall()}
 
-    # --- Products ---
-    products = {
-        'Ramen': [
-            'ROSE CARBONARA', 'CARBONARA', 'CHEESE', 'CREAMY CARBONARA',
-            'HABANERO LIME', 'HOT CHICKEN', '2X', '3X', 'JJAJANG',
-            'KIMCHI RAMEN', 'QUATTRO CHEESE', 'SAMYANG SPICY',
-            'SAMYANG EXTRA SPICY', 'SHIN RAMEN', 'STEW TYPE',
-            'HOT POT BROTH', 'HOT POT NOODLE', 'INSTANT NOODLE',
-            'HWA RAMEN', 'VOLCANO CHICKEN', 'OTOKI STIRFRY',
-            'OTOKI CHEDAR CHEESE', 'OTOKI CHEESE', 'OTOKI JIN SPICY',
-            'OTOKI JIN MILD', 'COCONUT BROTH',
-        ],
-        'Drinks': [
-            'BOBA DRINK', 'OKF COFFEE CAN', 'OKF REGULAR COFFEE',
-            'OKF LARGE COFFEE', 'OKF SPARKLING DRINK', 'WATER', 'ICE CUPS',
-        ],
-        'Condiments': [
-            'BOLOGNA SLICE', 'BROCCOLI', 'CHILLI OIL', 'CORN DOG ALL CHEESE',
-            'CORNDOG CHEESE SAUSAGE', 'CORNS', 'DUMPLINGS', 'EGGS', 'KIMBAP',
-            'KIMCHI', 'KOREAN CHICKEN CHILLI', 'MOZZARELLA CRUSH CHEESE',
-            'RICE CAKE', 'SAUSAGE', 'SHITAKI MUSHROOMS', 'SLICED CORN',
-            'SPRING ONION', 'WHITE CHEESE SLICE', 'YELLOW CHEESE SLICE',
-            'SESAME SEEDS', 'OLIVES', 'BEEF SAUSAGE', 'BEEF MORTADELLA',
-            'PEPPERONI', 'WHITE MUSHROOMS',
-        ],
-        'Snacks': [
-            'CHOCO LAKE KUNAFA', 'DIAMOND TWIST BISCO',
-            'DIAMOND TWIST BONELLO', 'DIAMOND TWIST PISTACIO',
-        ],
-    }
+    locations = ['main_warehouse', 'branch_warehouse']
 
-    locations = ['main_warehouse', 'branch_warehouse', 'floor']
-
-    for category_name, product_list in products.items():
+    for category_name, product_list in SEED_PRODUCTS.items():
         cat_id = cat_map[category_name]
         for product_name in product_list:
             cursor.execute(
@@ -744,4 +803,5 @@ if __name__ == '__main__':
     init_db()
     print("Seeding data...")
     seed_data()
-    print(f"Database ready ({'PostgreSQL' if USE_POSTGRES else DB_PATH})")
+    backend_name = 'MongoDB' if USE_MONGO else ('PostgreSQL' if USE_POSTGRES else DB_PATH)
+    print(f"Database ready ({backend_name})")

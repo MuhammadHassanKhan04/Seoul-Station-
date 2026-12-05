@@ -1,12 +1,20 @@
-import os
+"""
+Comprehensive Automated System Test Suite for Seoul Station
+Runs every route, stock math invariant, negative-stock guard, PDF/CSV export,
+invoice workflow, dispatcher isolation, and admin alert test against BOTH:
+  1. SQLite Backend (SqlStore)
+  2. MongoDB Backend (MongoStore via mongomock)
+"""
+
 import json
 import datetime
 import traceback
 from unittest.mock import patch
+import mongomock
 
 import app as ss_app
 import database
-import pdf_utils
+import mongo_store
 
 
 def assert_true(cond, msg):
@@ -18,7 +26,10 @@ def login(client, email, password):
     return client.post('/login', data={'email': email, 'password': password}, follow_redirects=False)
 
 
-def run_tests():
+def run_backend_suite(backend_label):
+    print(f"\n================ TESTING BACKEND: {backend_label} ================")
+    database._SCHEMA_READY = False
+    database.ensure_db_ready()
     database.init_db()
     database.seed_data()
 
@@ -29,41 +40,54 @@ def run_tests():
     created_user_emails = ['test_disp@seoulstation.com', 'test_staff@seoulstation.com']
     created_product_name = '__TEST_SAUCE_2X__'
 
-    with ss_app.app.app_context():
-        db = database.get_db()
-        # Clean up any leftover test artifacts before running
-        database.reset_all_stock(db)
-        p_ids = [r['id'] for r in db.execute("SELECT id FROM products WHERE name = ?", (created_product_name,)).fetchall()]
-        for pid in p_ids:
-            db.execute("DELETE FROM stock_levels WHERE product_id = ?", (pid,))
-            db.execute("DELETE FROM notifications WHERE product_id = ?", (pid,))
-        db.execute("DELETE FROM products WHERE name = ?", (created_product_name,))
-        for em in created_user_emails:
-            u_ids = [r['id'] for r in db.execute("SELECT id FROM users WHERE LOWER(email) = ?", (em,)).fetchall()]
-            for uid in u_ids:
-                db.execute("DELETE FROM notifications WHERE from_user = ?", (uid,))
-            db.execute("DELETE FROM users WHERE LOWER(email) = ?", (em,))
-        db.commit()
+    def _cleanup_test_records():
+        database.reset_all_stock()
+        if database.USE_MONGO:
+            mdb = mongo_store.get_mongo_db()
+            for p in list(mdb.products.find({'name': created_product_name})):
+                mdb.stock_levels.delete_many({'product_id': p['id']})
+                mdb.notifications.delete_many({'product_id': p['id']})
+            mdb.products.delete_many({'name': created_product_name})
+            for em in created_user_emails:
+                for u in list(mdb.users.find({'email': em})):
+                    mdb.notifications.delete_many({'from_user': u['id']})
+                mdb.users.delete_many({'email': em})
+            mdb.app_settings.delete_many({'setting_key': {'$in': ['smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass', 'smtp_from']}})
+        else:
+            db = database.get_db()
+            p_ids = [r['id'] for r in db.execute("SELECT id FROM products WHERE name = ?", (created_product_name,)).fetchall()]
+            for pid in p_ids:
+                db.execute("DELETE FROM stock_levels WHERE product_id = ?", (pid,))
+                db.execute("DELETE FROM notifications WHERE product_id = ?", (pid,))
+            db.execute("DELETE FROM products WHERE name = ?", (created_product_name,))
+            for em in created_user_emails:
+                u_ids = [r['id'] for r in db.execute("SELECT id FROM users WHERE LOWER(email) = ?", (em,)).fetchall()]
+                for uid in u_ids:
+                    db.execute("DELETE FROM notifications WHERE from_user = ?", (uid,))
+                db.execute("DELETE FROM users WHERE LOWER(email) = ?", (em,))
+            db.execute("DELETE FROM app_settings WHERE setting_key IN ('smtp_host','smtp_port','smtp_user','smtp_pass','smtp_from')")
+            db.commit()
+            db.close()
+
+    _cleanup_test_records()
 
     try:
-        print("1. Testing Admin Login & Removed Routes...")
+        print(f"[{backend_label}] 1. Admin Login, Redirects & Removed Routes...")
         r = login(admin_client, 'admin@seoulstation.com', 'admin123')
         assert_true(r.status_code == 302 and '/dashboard' in r.location, f"Admin login redirect unexpected: {r.status_code} {r.location}")
         r_dash = admin_client.get('/dashboard', follow_redirects=False)
-        assert_true(r_dash.status_code == 302 and '/admin/dashboard' in r_dash.location, f"Admin /dashboard redirect unexpected: {r_dash.status_code} {r_dash.location}")
+        assert_true(r_dash.status_code == 302 and '/admin/dashboard' in r_dash.location, f"Admin /dashboard redirect unexpected: {r_dash.location}")
 
-        # Removed features must not exist
         for gone in ['/user/transfer', '/user/inventory', '/admin/stock/reset']:
             rg = admin_client.get(gone)
             assert_true(rg.status_code == 404, f"Expected 404 for removed route {gone}, got {rg.status_code}")
 
-        # Admin transfer page must NOT contain Move to Floor option
         rt = admin_client.get('/admin/transfer')
         assert_true(rt.status_code == 200, f"GET /admin/transfer failed: {rt.status_code}")
         rt_html = rt.get_data(as_text=True)
-        assert_true('Move to Floor' not in rt_html and 'branch_warehouse|floor' not in rt_html, "Found removed Move to Floor reference in admin transfer page")
+        assert_true('Move to Floor' not in rt_html and 'branch_warehouse|floor' not in rt_html, "Found removed Move to Floor reference")
 
-        print("2. Testing 3rd Role (Warehouse Manager / Dispatcher) & Staff Creation...")
+        print(f"[{backend_label}] 2. Warehouse Manager (Dispatcher) & Staff Role Isolation...")
         admin_client.post('/admin/users/add', data={
             'name': 'Test Dispatcher',
             'email': 'test_disp@seoulstation.com',
@@ -81,17 +105,16 @@ def run_tests():
         assert_true(rd_login.status_code == 302, "Dispatcher login failed")
         rd_dash = disp_client.get('/dashboard', follow_redirects=False)
         assert_true(rd_dash.status_code == 302 and '/dispatcher/dashboard' in rd_dash.location, f"Dispatcher /dashboard redirect failed: {rd_dash.location}")
-
-        # Dispatcher role boundary checks
         assert_true(disp_client.get('/admin/products').status_code == 302, "Dispatcher should not access /admin/products")
         assert_true(disp_client.get('/admin/users').status_code == 302, "Dispatcher should not access /admin/users")
         assert_true(disp_client.get('/user/dashboard').status_code == 302, "Dispatcher should not access /user/dashboard")
         assert_true(disp_client.get('/dispatcher/dashboard').status_code == 200, "Dispatcher dashboard failed")
         assert_true(disp_client.get('/dispatcher/transfer').status_code == 200, "Dispatcher transfer failed")
 
-        print("3. Testing Product Creation, Pricing, Mandatory Expiry & PO Invoice PDF...")
+        print(f"[{backend_label}] 3. Product Creation, Pricing, Expiry & Exact Stock Addition (100 -> 50 Math)...")
         with ss_app.app.app_context():
-            cat_id = database.get_db().execute("SELECT id FROM categories ORDER BY display_order LIMIT 1").fetchone()['id']
+            store = database.get_store()
+            cat_id = store.list_categories()[0]['id']
 
         r_add = admin_client.post('/admin/products/add', data={
             'name': created_product_name,
@@ -105,12 +128,13 @@ def run_tests():
         assert_true(r_add.status_code == 200, "Add product failed")
 
         with ss_app.app.app_context():
-            prod = database.get_db().execute("SELECT * FROM products WHERE name = ?", (created_product_name,)).fetchone()
-            assert_true(prod is not None, "Product not inserted")
-            assert_true(float(prod['purchase_price']) == 150.0 and float(prod['sell_price']) == 250.0, "Product prices mismatch")
+            prods = database.get_store().list_products_with_stock()
+            prod = next((p for p in prods if p['name'] == created_product_name), None)
+            assert_true(prod is not None, "Product not found")
+            assert_true(float(prod['purchase_price']) == 150.0 and float(prod['sell_price']) == 250.0, "Prices mismatch")
             prod_id = prod['id']
 
-        # Stock-in without expiry_date must fail
+        # Missing expiry must fail cleanly
         r_no_exp = admin_client.post('/admin/products/add-stock', data={
             'product_id': str(prod_id),
             'quantity': '100',
@@ -120,135 +144,155 @@ def run_tests():
         }, headers={'X-Requested-With': 'XMLHttpRequest'})
         assert_true(r_no_exp.status_code == 400, f"Expected 400 when expiry missing, got {r_no_exp.status_code}")
 
-        # Stock-in with near expiry (5 days from today) -> should succeed & trigger expiry alert
+        # Add exactly 100 units (near expiry = +5 days)
         near_expiry = (datetime.date.today() + datetime.timedelta(days=5)).isoformat()
         r_stock = admin_client.post('/admin/products/add-stock', data={
             'product_id': str(prod_id),
-            'quantity': '600',
+            'quantity': '100',
             'expiry_date': near_expiry,
             'purchase_price': '150',
             'sell_price': '250',
-            'notes': 'Initial vendor batch',
+            'notes': 'Batch 100 units',
         }, headers={'X-Requested-With': 'XMLHttpRequest'})
-        assert_true(r_stock.status_code == 200, f"Add stock failed: {r_stock.data}")
         stock_json = r_stock.get_json()
-        assert_true(stock_json['ok'] and stock_json['main_stock'] == 600, f"Unexpected stock JSON: {stock_json}")
-        assert_true(stock_json['invoice_number'].startswith('PO-'), f"Expected PO invoice, got {stock_json}")
+        assert_true(r_stock.status_code == 200 and stock_json['ok'] and stock_json['main_stock'] == 100, f"Unexpected stock JSON: {stock_json}")
+        assert_true(stock_json['invoice_number'].startswith('PO-'), f"Expected PO invoice: {stock_json}")
         batch_id = stock_json['batch_id']
 
-        # View PO Invoice HTML & PDF
+        # PO Invoice HTML + PDF
         r_inv_html = admin_client.get(f'/invoice/batch/{batch_id}')
         assert_true(r_inv_html.status_code == 200 and stock_json['invoice_number'] in r_inv_html.get_data(as_text=True), "Batch invoice HTML missing PO number")
         r_inv_pdf = admin_client.get(f'/invoice/batch/{batch_id}/pdf')
         assert_true(r_inv_pdf.status_code == 200 and r_inv_pdf.mimetype == 'application/pdf' and r_inv_pdf.data.startswith(b'%PDF'), "Batch invoice PDF invalid")
 
-        print("4. Testing Dispatcher Main -> Branch Transfer + Stock Limit + TR Invoice + Admin Alert...")
-        # Over-stock transfer must fail cleanly
+        print(f"[{backend_label}] 4. Exact 100 - 50 = 50 Dispatch, Over-Stock Reject & Double-Receive Guard...")
+        # Over-stock request (120 > 100) must fail cleanly without making stock negative
         r_over = disp_client.post('/dispatcher/transfer', data={
             'product_id': str(prod_id),
-            'quantity': '700',
+            'quantity': '120',
             'notes': 'Overlimit test',
         }, headers={'X-Requested-With': 'XMLHttpRequest'})
         assert_true(r_over.status_code == 400, f"Expected 400 on insufficient main stock, got {r_over.status_code}")
 
-        # Valid 500 unit dispatch
+        # Dispatch exact 50 out of 100 -> Main MUST be strictly 50 (never 10 or negative)
         r_disp_tr = disp_client.post('/dispatcher/transfer', data={
             'product_id': str(prod_id),
-            'quantity': '500',
-            'notes': 'Evening branch dispatch',
+            'quantity': '50',
+            'notes': 'Exact 50 dispatch',
         }, headers={'X-Requested-With': 'XMLHttpRequest'})
-        assert_true(r_disp_tr.status_code == 200, f"Dispatcher transfer failed: {r_disp_tr.data}")
         disp_tr_json = r_disp_tr.get_json()
         disp_info = disp_tr_json.get('data') or {}
-        assert_true(disp_tr_json['ok'] and disp_info.get('invoice_number', '').startswith('TR-'), f"Unexpected dispatch JSON: {disp_tr_json}")
+        assert_true(r_disp_tr.status_code == 200 and disp_tr_json['ok'], f"Dispatcher transfer failed: {disp_tr_json}")
+        assert_true(disp_info.get('remaining_main') == 50, f"Expected Main=50 after sending 50 from 100, got {disp_info}")
+        assert_true(disp_info.get('invoice_number', '').startswith('TR-'), f"Expected TR invoice: {disp_info}")
         tr1_id = disp_info['transfer_id']
 
-        # Secondary 20 unit dispatch by Admin to test Not Received
+        # Secondary 20 unit dispatch by Admin -> Main goes 50 -> 30, then Not Received restores 30 -> 50
         r_adm_tr = admin_client.post('/admin/transfer', data={
             'product_id': str(prod_id),
             'quantity': '20',
-            'notes': 'Extra backup',
+            'notes': 'Test not received recovery',
         }, headers={'X-Requested-With': 'XMLHttpRequest'})
-        assert_true(r_adm_tr.status_code == 200, "Admin transfer failed")
+        assert_true(r_adm_tr.status_code == 200 and r_adm_tr.get_json()['data']['remaining_main'] == 30, "Admin transfer remaining_main != 30")
         tr2_id = r_adm_tr.get_json()['data']['transfer_id']
 
-        # Dispatcher views TR invoice HTML & PDF
+        # TR Invoice HTML + PDF
         assert_true(disp_client.get(f'/invoice/transfer/{tr1_id}').status_code == 200, "Dispatcher cannot view transfer invoice HTML")
         r_tr_pdf = disp_client.get(f'/invoice/transfer/{tr1_id}/pdf')
         assert_true(r_tr_pdf.status_code == 200 and r_tr_pdf.data.startswith(b'%PDF'), "Dispatcher transfer invoice PDF invalid")
 
-        print("5. Testing Staff Workflow (Receive, Not Received, Auto Received Update, Only Sold, Short Alert)...")
+        print(f"[{backend_label}] 5. Staff Workflow (Receive, Double-Click Guard, Negative-Sold Guard, Correction Sync, Short Alert)...")
         rs_login = login(staff_client, 'test_staff@seoulstation.com', 'staff123')
         assert_true(rs_login.status_code == 302, "Staff login failed")
         rs_dash_redir = staff_client.get('/dashboard', follow_redirects=False)
-        assert_true(rs_dash_redir.status_code == 302 and '/user/dashboard' in rs_dash_redir.location, f"Staff /dashboard redirect unexpected: {rs_dash_redir.location}")
+        assert_true(rs_dash_redir.status_code == 302 and '/user/dashboard' in rs_dash_redir.location, "Staff /dashboard redirect failed")
 
-        # Not received on tr2 (20 units)
+        # Not received on tr2 (20 units) -> Main restores cleanly 30 -> 50
         r_not_recv = staff_client.post(f'/user/receive/{tr2_id}', data={
             'action': 'not_received',
-            'notes': 'Packet missing',
+            'notes': 'Missing box',
         }, headers={'X-Requested-With': 'XMLHttpRequest'})
-        assert_true(r_not_recv.status_code == 200 and r_not_recv.get_json()['ok'], "Not received action failed")
+        assert_true(r_not_recv.status_code == 200 and r_not_recv.get_json()['ok'], "Not received failed")
 
-        # Received on tr1 (500 units)
+        # Receive tr1 (50 units) -> Branch becomes 50, Main stays 50, daily_inventory auto-logs 50
         r_recv = staff_client.post(f'/user/receive/{tr1_id}', data={
             'action': 'received',
-            'notes': 'All 500 verified',
+            'notes': '50 verified',
         }, headers={'X-Requested-With': 'XMLHttpRequest'})
         recv_json = r_recv.get_json()
-        assert_true(r_recv.status_code == 200 and recv_json['ok'] and recv_json['product_id'] == prod_id and recv_json['day_received'] == 500, f"Received action failed: {recv_json}")
+        assert_true(r_recv.status_code == 200 and recv_json['ok'] and recv_json['day_received'] == 50 and recv_json['branch_stock'] == 50, f"Receive mismatch: {recv_json}")
+
+        # Double-click Receive on already-received tr1 must fail (400) and NOT double-credit Branch!
+        r_recv_dup = staff_client.post(f'/user/receive/{tr1_id}', data={
+            'action': 'received',
+            'notes': 'Duplicate click',
+        }, headers={'X-Requested-With': 'XMLHttpRequest'})
+        assert_true(r_recv_dup.status_code == 400, f"Duplicate receive should return 400, got {r_recv_dup.status_code}")
 
         with ss_app.app.app_context():
-            db = database.get_db()
-            branch_qty = db.execute("SELECT quantity FROM stock_levels WHERE product_id = ? AND location = 'branch_warehouse'", (prod_id,)).fetchone()['quantity']
-            assert_true(branch_qty == 500, f"Expected branch stock 500, got {branch_qty}")
-            today_str = datetime.date.today().isoformat()
-            drow = db.execute("SELECT * FROM daily_inventory WHERE date = ? AND product_id = ?", (today_str, prod_id)).fetchone()
-            assert_true(drow is not None and drow['day_received'] == 500, f"Expected daily_inventory Received=500, got {dict(drow) if drow else None}")
+            prods_now = database.get_store().list_products_with_stock()
+            p_now = next(p for p in prods_now if p['id'] == prod_id)
+            assert_true(p_now['main_stock'] == 50 and p_now['branch_stock'] == 50, f"Expected Main=50 Branch=50, got {p_now}")
 
-        # Staff dashboard renders simplified Sold table
-        rs_dash = staff_client.get('/user/dashboard')
-        assert_true(rs_dash.status_code == 200, "Staff dashboard failed")
-        assert_true(created_product_name in rs_dash.get_data(as_text=True), "Product missing on staff dashboard")
+        # Negative sold guard: trying to sell 60 when Branch has 50 MUST fail cleanly with 400
+        r_neg_sold = staff_client.post(
+            '/user/sold/save',
+            data=json.dumps({'items': [{'product_id': prod_id, 'sold': 60}]}),
+            content_type='application/json',
+            headers={'X-Requested-With': 'XMLHttpRequest'},
+        )
+        assert_true(r_neg_sold.status_code == 400 and not r_neg_sold.get_json()['ok'], f"Negative sold guard failed: {r_neg_sold.data}")
 
-        # Staff saves ONLY Sold (120) -> Remaining should auto-calculate to 380
+        # Valid night closing sold = 12 out of 50 -> remaining MUST be 38
         r_sold = staff_client.post(
             '/user/sold/save',
-            data=json.dumps({'items': [{'product_id': prod_id, 'sold': 120}]}),
+            data=json.dumps({'items': [{'product_id': prod_id, 'sold': 12}]}),
             content_type='application/json',
-            headers={'X-Requested-With': 'XMLHttpRequest'}
+            headers={'X-Requested-With': 'XMLHttpRequest'},
         )
-        assert_true(r_sold.status_code == 200 and r_sold.get_json()['ok'], f"Sold save failed: {r_sold.data}")
+        sold_json = r_sold.get_json()
+        assert_true(r_sold.status_code == 200 and sold_json['ok'] and sold_json['updated'][0]['remaining'] == 38, f"Sold save failed: {sold_json}")
 
-        with ss_app.app.app_context():
-            db = database.get_db()
-            branch_after = db.execute("SELECT quantity FROM stock_levels WHERE product_id = ? AND location = 'branch_warehouse'", (prod_id,)).fetchone()['quantity']
-            assert_true(branch_after == 380, f"Expected branch stock 380 after sold=120, got {branch_after}")
-            drow2 = db.execute("SELECT * FROM daily_inventory WHERE date = ? AND product_id = ?", (datetime.date.today().isoformat(), prod_id)).fetchone()
-            assert_true(drow2['sold'] == 120 and drow2['closing_stock'] == 380, f"Expected sold=120 closing_stock=380, got {dict(drow2)}")
+        # Admin Stock Correction sets Branch = 40 -> Staff saves Sold = 15 (3 more) -> Branch MUST be 37 (no desync!)
+        r_corr = admin_client.post('/admin/corrections', data={
+            'product_id': str(prod_id),
+            'location': 'branch_warehouse',
+            'new_quantity': '40',
+            'reason': 'Physical audit count',
+        }, follow_redirects=True)
+        assert_true(r_corr.status_code == 200, "Correction failed")
 
-        # Staff sends Short Alert while holding 380 units -> Admin alert must show 380 on hand
+        # Refresh staff dashboard -> must reflect Branch=40 cleanly (not stale 38)
+        rs_dash = staff_client.get('/user/dashboard')
+        assert_true(rs_dash.status_code == 200 and created_product_name in rs_dash.get_data(as_text=True), "Staff dashboard failed")
+
+        r_sold2 = staff_client.post(
+            '/user/sold/save',
+            data=json.dumps({'items': [{'product_id': prod_id, 'sold': 15}]}),
+            content_type='application/json',
+            headers={'X-Requested-With': 'XMLHttpRequest'},
+        )
+        sold2_json = r_sold2.get_json()
+        assert_true(r_sold2.status_code == 200 and sold2_json['updated'][0]['remaining'] == 37, f"Expected remaining=37 after correction+sold, got {sold2_json}")
+
+        # Staff Short Alert shows exact 37 units on hand
         r_short = staff_client.post(f'/user/short-alert/{prod_id}', data={
-            'note': 'Send more before weekend rush',
+            'note': 'Urgent weekend order',
         }, headers={'X-Requested-With': 'XMLHttpRequest'})
-        assert_true(r_short.status_code == 200 and r_short.get_json()['ok'], "Short alert failed")
-        assert_true('380' in r_short.get_json()['message'], f"Short alert response missing branch qty 380: {r_short.get_json()}")
+        assert_true(r_short.status_code == 200 and '37' in r_short.get_json()['message'], f"Short alert response mismatch: {r_short.get_json()}")
 
-        assert_true(staff_client.get('/user/receive').status_code == 200, "Staff receive page failed")
-        assert_true(staff_client.get('/user/history').status_code == 200, "Staff history page failed")
+        assert_true(staff_client.get('/user/receive').status_code == 200, "Staff receive failed")
+        assert_true(staff_client.get('/user/history').status_code == 200, "Staff history failed")
 
-        print("6. Testing Admin Alerts, History, Shortage Report, PDF, CSV Exports & Email PDF...")
+        print(f"[{backend_label}] 6. Admin Alerts, History, Shortage Report, PDF, CSV & Email PDF...")
         r_notifs = admin_client.get('/admin/notifications')
-        assert_true(r_notifs.status_code == 200, "Admin notifications page failed")
         notifs_html = r_notifs.get_data(as_text=True)
-        assert_true('380 units' in notifs_html and 'SHORTAGE ALERT' in notifs_html, "Admin alert missing staff's on-hand branch stock (380 units)")
-        assert_true(created_product_name in notifs_html, "Admin notifications missing expiry/activity product name")
+        assert_true(r_notifs.status_code == 200 and '37 units' in notifs_html and 'SHORTAGE ALERT' in notifs_html, "Admin alert missing 37 units short alert")
+        assert_true(created_product_name in notifs_html, "Admin notifications missing test product expiry alert")
 
-        # Mark all alerts read via AJAX
         r_read_all = admin_client.post('/admin/notifications/read-all', headers={'X-Requested-With': 'XMLHttpRequest'})
-        assert_true(r_read_all.status_code == 200 and r_read_all.get_json()['ok'], "Read all alerts failed")
+        assert_true(r_read_all.status_code == 200 and r_read_all.get_json()['ok'], "Read-all alerts failed")
 
-        # Admin History HTML + PDF + CSV datasets
         r_hist = admin_client.get('/admin/history')
         assert_true(r_hist.status_code == 200 and created_product_name in r_hist.get_data(as_text=True), "Admin history missing test product")
 
@@ -257,9 +301,8 @@ def run_tests():
 
         for ds in ['all', 'inventory', 'transfers', 'batches', 'corrections', 'products']:
             rc = admin_client.get(f'/admin/export/{ds}')
-            assert_true(rc.status_code == 200 and 'text/csv' in rc.content_type, f"Export CSV {ds} failed: {rc.status_code}")
+            assert_true(rc.status_code == 200 and 'text/csv' in rc.content_type, f"Export CSV {ds} failed")
 
-        # Save Email SMTP settings & test mocked Email PDF routes
         r_smtp = admin_client.post('/admin/settings/email', data={
             'smtp_host': 'smtp.example.com',
             'smtp_port': '587',
@@ -267,7 +310,7 @@ def run_tests():
             'smtp_pass': 'secret',
             'smtp_from': 'Seoul Station <noreply@example.com>',
         }, headers={'X-Requested-With': 'XMLHttpRequest'})
-        assert_true(r_smtp.status_code == 200 and r_smtp.get_json()['ok'], "Save SMTP settings failed")
+        assert_true(r_smtp.status_code == 200 and r_smtp.get_json()['ok'], "Save SMTP failed")
 
         with patch('pdf_utils.send_pdf_email', return_value=(True, 'Mock sent OK')) as mock_send:
             r_mail_hist = admin_client.post('/admin/history/email-pdf', data={
@@ -283,61 +326,67 @@ def run_tests():
             assert_true(r_mail_inv.status_code == 200 and r_mail_inv.get_json()['ok'], f"Invoice email PDF failed: {r_mail_inv.data}")
             assert_true(mock_send.call_count == 2, f"Expected 2 mocked SMTP sends, got {mock_send.call_count}")
 
-        print("7. Testing Search/Filter Consistency, API Live Status & Soft User Deactivation...")
+        print(f"[{backend_label}] 7. API Endpoints & Soft User Deactivation...")
         for url in ['/admin/dashboard', '/admin/products', f'/admin/products?category={cat_id}', '/admin/products?low_stock=1', '/admin/corrections', '/admin/inventory', '/admin/users']:
             rp = admin_client.get(url)
             assert_true(rp.status_code == 200, f"Admin page failed {url}: {rp.status_code}")
 
         r_live = admin_client.get('/api/live-status')
-        assert_true(r_live.status_code == 200 and 'unread_count' in r_live.get_json(), f"Live status JSON invalid: {r_live.get_json()}")
+        assert_true(r_live.status_code == 200 and 'unread_count' in r_live.get_json(), "Live status JSON invalid")
 
         r_sdata = admin_client.get('/api/stock-data')
         sdata_list = r_sdata.get_json()
-        assert_true(r_sdata.status_code == 200 and isinstance(sdata_list, list) and any(p['name'] == created_product_name and p['branch_stock'] == 380 for p in sdata_list), f"Stock data JSON invalid: {sdata_list}")
-
-        # Soft-deactivate test staff and verify history keeps staff name and login is blocked
-        with ss_app.app.app_context():
-            staff_id = database.get_db().execute("SELECT id FROM users WHERE LOWER(email) = 'test_staff@seoulstation.com'").fetchone()['id']
-
-        r_deact = admin_client.post(f'/admin/users/delete/{staff_id}', follow_redirects=True)
-        assert_true(r_deact.status_code == 200, "Soft deactivate failed")
+        assert_true(r_sdata.status_code == 200 and any(p['name'] == created_product_name and p['branch_stock'] == 37 for p in sdata_list), "Stock data JSON mismatch")
 
         with ss_app.app.app_context():
-            db = database.get_db()
-            srow = db.execute("SELECT is_active FROM users WHERE id = ?", (staff_id,)).fetchone()
-            assert_true(srow is not None and srow['is_active'] == 0, "Staff row was deleted instead of soft-deactivated!")
-            inv_count = db.execute("SELECT COUNT(*) as c FROM daily_inventory WHERE product_id = ?", (prod_id,)).fetchone()['c']
-            assert_true(inv_count >= 1, "Inventory history was lost when deactivating staff!")
+            staff_user = database.get_store().get_user_by_email('test_staff@seoulstation.com')
+            staff_id = staff_user['id']
 
-        # Deactivated user must not be allowed to log in
+        assert_true(admin_client.post(f'/admin/users/delete/{staff_id}', follow_redirects=True).status_code == 200, "Deactivate failed")
+
+        with ss_app.app.app_context():
+            st_after = database.get_store().get_user_by_id(staff_id)
+            assert_true(st_after is not None and st_after['is_active'] == 0, "Staff row deleted instead of soft-deactivated")
+            inv_rows, _, _, _, _ = database.get_store().query_history_data()
+            assert_true(any(r['product_name'] == created_product_name for r in inv_rows), "History lost on deactivation")
+
         deact_client = ss_app.app.test_client()
         r_blocked = login(deact_client, 'test_staff@seoulstation.com', 'staff123')
-        assert_true('/login' in (r_blocked.location or '') or r_blocked.status_code == 200, "Deactivated staff should not reach dashboard!")
+        assert_true('/login' in (r_blocked.location or '') or r_blocked.status_code == 200, "Deactivated user allowed login!")
 
-        print("\nALL SYSTEM TESTS PASSED 100%!")
+        print(f"[{backend_label}] PASSED 100%!")
 
     finally:
-        # Leave clean zero-stock DB preserving real accounts (admin@seoulstation.com, hassan@gmail.com)
-        with ss_app.app.app_context():
-            db = database.get_db()
-            database.reset_all_stock(db)
-            p_ids = [r['id'] for r in db.execute("SELECT id FROM products WHERE name = ?", (created_product_name,)).fetchall()]
-            for pid in p_ids:
-                db.execute("DELETE FROM stock_levels WHERE product_id = ?", (pid,))
-                db.execute("DELETE FROM notifications WHERE product_id = ?", (pid,))
-            db.execute("DELETE FROM products WHERE name = ?", (created_product_name,))
-            for em in created_user_emails:
-                u_ids = [r['id'] for r in db.execute("SELECT id FROM users WHERE LOWER(email) = ?", (em,)).fetchall()]
-                for uid in u_ids:
-                    db.execute("DELETE FROM notifications WHERE from_user = ?", (uid,))
-                db.execute("DELETE FROM users WHERE LOWER(email) = ?", (em,))
-            db.execute("DELETE FROM app_settings WHERE setting_key IN ('smtp_host','smtp_port','smtp_user','smtp_pass','smtp_from')")
-            db.commit()
+        _cleanup_test_records()
+
+
+def run_all_tests():
+    # 1. Test SQLite backend
+    orig_use_mongo = database.USE_MONGO
+    orig_use_external = database.USE_EXTERNAL_DB
+    try:
+        database.USE_MONGO = False
+        database.USE_EXTERNAL_DB = database.USE_POSTGRES
+        run_backend_suite("SQLite (SqlStore)")
+
+        # 2. Test MongoDB backend (using mongomock)
+        mock_client = mongomock.MongoClient()
+        mongo_store.set_custom_client(mock_client, 'test_seoul_station')
+        database.USE_MONGO = True
+        database.USE_EXTERNAL_DB = True
+        run_backend_suite("MongoDB (MongoStore)")
+
+        print("\nALL SQLITE + MONGODB SYSTEM TESTS PASSED 100%!")
+    finally:
+        mongo_store.set_custom_client(None)
+        database.USE_MONGO = orig_use_mongo
+        database.USE_EXTERNAL_DB = orig_use_external
+        database._SCHEMA_READY = False
 
 
 if __name__ == '__main__':
     try:
-        run_tests()
+        run_all_tests()
     except Exception:
         traceback.print_exc()
         raise SystemExit(1)

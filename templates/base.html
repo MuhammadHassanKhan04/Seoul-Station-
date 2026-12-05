@@ -88,7 +88,7 @@
     <div class="container-xl mt-3">
         {% if is_ephemeral_vercel and session.user_role == 'admin' %}
         <div class="alert alert-warning py-2 px-3 small mb-2" role="alert">
-            <strong>Temporary Storage Mode (Vercel /tmp):</strong> Connect <code>DATABASE_URL</code> (PostgreSQL) in Vercel Environment Variables so all browsers share permanent history.
+            <strong>Temporary Storage Mode (Vercel /tmp):</strong> Connect <code>MONGODB_URI</code> (MongoDB Atlas) or <code>DATABASE_URL</code> (PostgreSQL) in Vercel Environment Variables so all browsers share permanent history.
         </div>
         {% endif %}
         <div id="live-sync-banner" class="alert alert-primary d-none justify-content-between align-items-center py-2 px-3 small" role="alert">

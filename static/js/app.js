@@ -86,22 +86,34 @@ function saveDailyInventory(formId) {
 function updateStaffRowRemaining(row) {
     const opening = parseInt(row.dataset.opening) || 0;
     const received = parseInt(row.dataset.received) || 0;
+    const avail = Math.max(0, opening + received);
     const soldInput = row.querySelector('.staff-sold-input');
-    const sold = parseInt(soldInput ? soldInput.value : 0) || 0;
+    let sold = parseInt(soldInput ? soldInput.value : 0) || 0;
+    if (sold < 0) {
+        sold = 0;
+        if (soldInput) soldInput.value = 0;
+    }
     const threshold = parseInt(row.dataset.threshold) || 20;
-    const remaining = opening + received - sold;
+    const remaining = avail - sold;
 
     const cell = row.querySelector('.staff-remaining-cell');
     if (cell) {
-        if (remaining <= threshold) {
+        if (remaining < 0) {
+            cell.innerHTML = `<span class="pill pill-danger">Over (${avail} max)</span>`;
+            row.classList.add('low-stock-row');
+            if (soldInput) soldInput.classList.add('is-invalid');
+        } else if (remaining <= threshold) {
             cell.innerHTML = `<span class="pill pill-danger">${remaining}</span>`;
             row.classList.add('low-stock-row');
+            if (soldInput) soldInput.classList.remove('is-invalid');
         } else {
             cell.textContent = remaining;
             row.classList.remove('low-stock-row');
+            if (soldInput) soldInput.classList.remove('is-invalid');
         }
     }
     updateTotalSoldKPI();
+    updateTotalBranchKPI();
 }
 
 function updateTotalSoldKPI() {
@@ -109,7 +121,20 @@ function updateTotalSoldKPI() {
     if (!kpi) return;
     let total = 0;
     document.querySelectorAll('.staff-sold-input').forEach(inp => {
-        total += parseInt(inp.value) || 0;
+        total += Math.max(0, parseInt(inp.value) || 0);
+    });
+    kpi.textContent = total;
+}
+
+function updateTotalBranchKPI() {
+    const kpi = document.getElementById('kpi-branch-stock');
+    if (!kpi) return;
+    let total = 0;
+    document.querySelectorAll('.staff-stock-row').forEach(row => {
+        const opening = parseInt(row.dataset.opening) || 0;
+        const received = parseInt(row.dataset.received) || 0;
+        const sold = Math.max(0, parseInt((row.querySelector('.staff-sold-input') || {}).value) || 0);
+        total += Math.max(0, opening + received - sold);
     });
     kpi.textContent = total;
 }
@@ -132,6 +157,13 @@ async function submitStaffSoldPayload(items, btn) {
         }
         if (data.ok) {
             showToast(data.message, 'success');
+            if (Array.isArray(data.updated)) {
+                data.updated.forEach(u => {
+                    const row = document.querySelector(`.staff-stock-row[data-product-id="${u.product_id}"]`);
+                    if (row) updateStaffRowRemaining(row);
+                });
+            }
+            updateTotalBranchKPI();
         } else {
             showToast(data.error || 'Failed to save sold counts.', 'danger');
         }
@@ -145,17 +177,33 @@ async function submitStaffSoldPayload(items, btn) {
 function saveSingleStaffSold(productId, btn) {
     const row = document.querySelector(`.staff-stock-row[data-product-id="${productId}"]`);
     if (!row) return;
-    const sold = parseInt(row.querySelector('.staff-sold-input').value) || 0;
+    const opening = parseInt(row.dataset.opening) || 0;
+    const received = parseInt(row.dataset.received) || 0;
+    const avail = Math.max(0, opening + received);
+    const sold = Math.max(0, parseInt(row.querySelector('.staff-sold-input').value) || 0);
+    if (sold > avail) {
+        const name = (row.querySelector('.product-name-cell') || {}).textContent || 'product';
+        showToast(`Cannot sell ${sold} units of ${name} — only ${avail} unit(s) available at Branch!`, 'danger');
+        return;
+    }
     submitStaffSoldPayload([{ product_id: productId, sold }], btn);
 }
 
 function saveAllStaffSold() {
     const items = [];
-    document.querySelectorAll('.staff-stock-row').forEach(row => {
+    for (const row of document.querySelectorAll('.staff-stock-row')) {
         const productId = parseInt(row.dataset.productId);
-        const sold = parseInt(row.querySelector('.staff-sold-input').value) || 0;
+        const opening = parseInt(row.dataset.opening) || 0;
+        const received = parseInt(row.dataset.received) || 0;
+        const avail = Math.max(0, opening + received);
+        const sold = Math.max(0, parseInt(row.querySelector('.staff-sold-input').value) || 0);
+        if (sold > avail) {
+            const name = (row.querySelector('.product-name-cell') || {}).textContent || 'product';
+            showToast(`Cannot sell ${sold} units of ${name} — only ${avail} unit(s) available at Branch!`, 'danger');
+            return;
+        }
         items.push({ product_id: productId, sold });
-    });
+    }
     submitStaffSoldPayload(items, null);
 }
 
@@ -357,10 +405,6 @@ document.addEventListener('DOMContentLoaded', function() {
                             if (rcvCell) rcvCell.textContent = newRcv;
                             updateStaffRowRemaining(staffRow);
                         }
-                        const kpiBranch = document.getElementById('kpi-branch-stock');
-                        if (kpiBranch && data.quantity) {
-                            kpiBranch.textContent = (parseInt(kpiBranch.textContent) || 0) + (parseInt(data.quantity) || 0);
-                        }
                     }
                 } else {
                     showToast(data.error || 'Action failed.', 'danger');
@@ -552,7 +596,31 @@ document.addEventListener('DOMContentLoaded', function() {
         updateStockBadge();
     }
 
-    if (transferProductSelect) rebuildTransferOptions(false);
+    async function refreshTransferStockFromServer() {
+        if (!transferProductSelect || !cachedTransferOptions.length) return;
+        try {
+            const res = await fetch('/api/stock-data', { cache: 'no-store' });
+            if (!res.ok) return;
+            const list = await res.json();
+            if (!Array.isArray(list)) return;
+            const byId = new Map(list.map(p => [String(p.id), p]));
+            let changed = false;
+            cachedTransferOptions.forEach(item => {
+                const fresh = byId.get(item.value);
+                if (fresh && (fresh.main_stock !== item.stockMain || fresh.branch_stock !== item.stockBranch)) {
+                    item.stockMain = Math.max(0, parseInt(fresh.main_stock) || 0);
+                    item.stockBranch = Math.max(0, parseInt(fresh.branch_stock) || 0);
+                    changed = true;
+                }
+            });
+            if (changed) rebuildTransferOptions(true);
+        } catch (e) {}
+    }
+
+    if (transferProductSelect) {
+        rebuildTransferOptions(false);
+        window.addEventListener('focus', refreshTransferStockFromServer);
+    }
     if (transferCatFilter) transferCatFilter.addEventListener('change', () => rebuildTransferOptions(true));
     if (transferSearchInput) transferSearchInput.addEventListener('input', () => rebuildTransferOptions(true));
     if (transferProductSelect) transferProductSelect.addEventListener('change', updateStockBadge);
@@ -742,20 +810,30 @@ document.addEventListener('DOMContentLoaded', function() {
                             showToast('New shipment dispatched from Main Warehouse!', 'warning');
                         }
                     }
-                } else if (data.role === 'admin') {
-                    const badge = document.getElementById('nav-alerts-badge');
-                    if (badge) {
-                        badge.textContent = data.unread_count;
-                        badge.classList.toggle('d-none', data.unread_count === 0);
+                } else if (data.role === 'admin' || data.role === 'dispatcher') {
+                    if (data.role === 'admin') {
+                        const badge = document.getElementById('nav-alerts-badge');
+                        if (badge) {
+                            badge.textContent = data.unread_count;
+                            badge.classList.toggle('d-none', data.unread_count === 0);
+                        }
+                        if (baselineNotifId === null) {
+                            baselineNotifId = data.latest_notif_id;
+                        } else if (data.latest_notif_id > baselineNotifId) {
+                            baselineNotifId = data.latest_notif_id;
+                            if (!isEditingSheet && (path.includes('/admin/dashboard') || path.includes('/admin/notifications'))) {
+                                window.location.reload();
+                            } else {
+                                showToast('New user activity alert received!', 'warning');
+                            }
+                        }
                     }
-                    if (baselineNotifId === null) {
-                        baselineNotifId = data.latest_notif_id;
-                    } else if (data.latest_notif_id > baselineNotifId) {
-                        baselineNotifId = data.latest_notif_id;
-                        if (!isEditingSheet && (path.includes('/admin/dashboard') || path.includes('/admin/notifications'))) {
-                            window.location.reload();
-                        } else {
-                            showToast('New user activity alert received!', 'warning');
+                    if (baselineTransferId === null) {
+                        baselineTransferId = data.latest_transfer_id;
+                    } else if (data.latest_transfer_id > baselineTransferId) {
+                        baselineTransferId = data.latest_transfer_id;
+                        if (typeof refreshTransferStockFromServer === 'function') {
+                            refreshTransferStockFromServer();
                         }
                     }
                 }

@@ -330,9 +330,13 @@
         const sel = document.getElementById('add-stock-product-select');
         const pInput = document.getElementById('add-stock-purchase');
         const sInput = document.getElementById('add-stock-sell');
+        const qInput = document.querySelector('#addStockModal input[name="quantity"]');
+        const nInput = document.querySelector('#addStockModal input[name="notes"]');
         if (sel) sel.value = String(productId);
         if (pInput) pInput.value = Number(purchasePrice || 0).toFixed(2);
         if (sInput) sInput.value = Number(sellPrice || 0).toFixed(2);
+        if (qInput) qInput.value = '';
+        if (nInput) nInput.value = '';
     }
 
     const addStockSel = document.getElementById('add-stock-product-select');
