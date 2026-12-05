@@ -68,24 +68,39 @@ class SqlStore:
         self.db.commit()
         return True, f"User account for '{name}' created successfully."
 
-    def toggle_user_active(self, user_id):
+    def toggle_user_active(self, user_id, actor_id=None):
         user = self.db.execute("SELECT is_active, name FROM users WHERE id = ?", (user_id,)).fetchone()
         if not user:
             return None
         new_status = 0 if user['is_active'] == 1 else 1
         self.db.execute("UPDATE users SET is_active = ? WHERE id = ?", (new_status, user_id))
+        if actor_id:
+            self.db.execute(
+                "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'TOGGLE_USER', ?)",
+                (actor_id, f"{'Activated' if new_status == 1 else 'Deactivated'} user {user['name']}"),
+            )
         self.db.commit()
         return {'name': user['name'], 'is_active': new_status}
 
-    def update_user(self, user_id, new_password_hash=None, new_role=None):
+    def update_user(self, user_id, new_password_hash=None, new_role=None, actor_id=None):
         if new_password_hash:
             self.db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_password_hash, user_id))
         if new_role in ('admin', 'dispatcher', 'user'):
             self.db.execute("UPDATE users SET role = ? WHERE id = ?", (new_role, user_id))
+        if actor_id:
+            self.db.execute(
+                "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'EDIT_USER', ?)",
+                (actor_id, f"Updated user #{user_id}"),
+            )
         self.db.commit()
 
-    def deactivate_user(self, user_id):
+    def deactivate_user(self, user_id, actor_id=None):
         self.db.execute("UPDATE users SET is_active = 0 WHERE id = ?", (user_id,))
+        if actor_id:
+            self.db.execute(
+                "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'DEACTIVATE_USER', ?)",
+                (actor_id, f"Deactivated user #{user_id}"),
+            )
         self.db.commit()
 
     def log_activity(self, user_id, action, details, commit=True):
@@ -95,6 +110,16 @@ class SqlStore:
         )
         if commit:
             self.db.commit()
+
+    def list_activity_log(self, limit=150):
+        rows = self.db.execute("""
+            SELECT al.*, u.name as user_name, u.role as user_role
+            FROM activity_log al
+            LEFT JOIN users u ON al.user_id = u.id
+            ORDER BY al.created_at DESC, al.id DESC
+            LIMIT ?
+        """, (limit,)).fetchall()
+        return [dict(r) for r in rows]
 
     # ------------------------------------------
     # Notifications & Expiry Helpers
@@ -248,6 +273,15 @@ class SqlStore:
         self.db.commit()
 
     def get_live_status(self, role):
+        latest_transfer_row = self.db.execute(
+            "SELECT COALESCE(MAX(id), 0) FROM stock_transfers"
+        ).fetchone()
+        latest_activity_row = self.db.execute(
+            "SELECT COALESCE(MAX(id), 0) FROM activity_log"
+        ).fetchone()
+        latest_transfer = latest_transfer_row[0] if latest_transfer_row else 0
+        latest_activity = latest_activity_row[0] if latest_activity_row else 0
+
         if role == 'admin':
             unread_row = self.db.execute(
                 "SELECT COUNT(*) FROM notifications WHERE to_role = 'admin' AND is_read = 0"
@@ -256,30 +290,27 @@ class SqlStore:
             latest_notif = self.db.execute(
                 "SELECT COALESCE(MAX(id), 0) FROM notifications WHERE to_role = 'admin'"
             ).fetchone()
-            latest_transfer = self.db.execute(
-                "SELECT COALESCE(MAX(id), 0) FROM stock_transfers"
-            ).fetchone()
             return {
                 'role': 'admin',
                 'unread_count': (unread_row[0] if unread_row else 0) + expiring_count,
                 'latest_notif_id': latest_notif[0] if latest_notif else 0,
-                'latest_transfer_id': latest_transfer[0] if latest_transfer else 0,
+                'latest_transfer_id': latest_transfer,
+                'latest_activity_id': latest_activity,
             }
 
-        latest_transfer = self.db.execute(
-            "SELECT COALESCE(MAX(id), 0) FROM stock_transfers"
-        ).fetchone()
         if role == 'dispatcher':
             return {
                 'role': 'dispatcher',
-                'latest_transfer_id': latest_transfer[0] if latest_transfer else 0,
+                'latest_transfer_id': latest_transfer,
+                'latest_activity_id': latest_activity,
             }
 
         pending_count = self.get_pending_transfer_count()
         return {
             'role': 'user',
             'pending_count': pending_count,
-            'latest_transfer_id': latest_transfer[0] if latest_transfer else 0,
+            'latest_transfer_id': latest_transfer,
+            'latest_activity_id': latest_activity,
         }
 
     # ------------------------------------------
@@ -411,23 +442,44 @@ class SqlStore:
             "SELECT quantity FROM stock_levels WHERE product_id = ? AND location = 'main_warehouse'",
             (product_id,),
         ).fetchone()
+        next_exp_row = self.db.execute(
+            "SELECT MIN(expiry_date) as min_exp FROM stock_batches WHERE product_id = ? AND remaining_quantity > 0",
+            (product_id,),
+        ).fetchone()
         return True, f"Added {quantity} units of {prod['name']} to Main Warehouse ({inv_num}, Exp: {expiry_date}).", {
             'batch_id': batch_id,
+            'product_id': product_id,
+            'product_name': prod['name'],
+            'quantity': quantity,
+            'expiry_date': expiry_date,
+            'next_expiry': next_exp_row['min_exp'] if next_exp_row else expiry_date,
+            'purchase_price': float(unit_purchase),
+            'sell_price': float(unit_sell),
             'invoice_number': inv_num,
             'main_stock': new_row['quantity'] if new_row else quantity,
         }, 200
 
-    def update_product(self, product_id, name, category_id, threshold, purchase_price, sell_price):
+    def update_product(self, product_id, name, category_id, threshold, purchase_price, sell_price, actor_id=None):
         self.db.execute(
             """UPDATE products
                SET name = ?, category_id = ?, low_stock_threshold = ?, purchase_price = ?, sell_price = ?
                WHERE id = ?""",
             (name, category_id, threshold, purchase_price, sell_price, product_id),
         )
+        if actor_id:
+            self.db.execute(
+                "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'EDIT_PRODUCT', ?)",
+                (actor_id, f"Edited product {name} (Buy: {purchase_price:.2f}, Sell: {sell_price:.2f})"),
+            )
         self.db.commit()
 
-    def archive_product(self, product_id):
+    def archive_product(self, product_id, actor_id=None):
         self.db.execute("UPDATE products SET is_active = 0 WHERE id = ?", (product_id,))
+        if actor_id:
+            self.db.execute(
+                "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'ARCHIVE_PRODUCT', ?)",
+                (actor_id, f"Archived product #{product_id}"),
+            )
         self.db.commit()
 
     def list_recent_batches(self, limit=15):
@@ -790,7 +842,10 @@ class SqlStore:
 
         if actor_role != 'admin':
             self.create_admin_alert(actor_id, f"Staff {actor_name} updated daily inventory for {date_str}.", notif_type='sales')
-
+        self.db.execute(
+            "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'ADMIN_INVENTORY', ?)",
+            (actor_id, f"Saved daily inventory sheet for {date_str} ({len(validated)} products)"),
+        )
         self.db.commit()
         return True, f"Inventory for {date_str} saved permanently to history."
 
@@ -916,14 +971,27 @@ class SqlStore:
 
             updated_summary.append({'product_id': prod_id, 'sold': sold, 'remaining': closing})
 
-        self.create_admin_alert(
-            staff_id,
-            f"Staff {staff_name} saved daily sold counts for {today_str} ({len(updated_summary)} product(s) updated).",
-            notif_type='sales',
-        )
+        sold_parts = []
+        total_sold_pcs = 0
+        for s_item in staged:
+            p_id, _, _, s_qty, _, rem_qty, _ = s_item
+            total_sold_pcs += s_qty
+            if s_qty > 0:
+                p_nm = prod_rows[p_id]['name']
+                sold_parts.append(f"{p_nm}: Sold {s_qty} (Rem: {rem_qty})")
+
+        if sold_parts:
+            preview = ', '.join(sold_parts[:8])
+            if len(sold_parts) > 8:
+                preview += f" (+{len(sold_parts) - 8} more)"
+            detail_msg = f"SALES REPORT: Staff {staff_name} ({today_str}) — {preview} | Total Sold: {total_sold_pcs} units."
+        else:
+            detail_msg = f"Staff {staff_name} saved daily sold sheet for {today_str} (Total Sold: 0 units across {len(updated_summary)} items)."
+
+        self.create_admin_alert(staff_id, detail_msg, notif_type='sales')
         self.db.execute(
             "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'STAFF_SOLD', ?)",
-            (staff_id, f"Updated daily sold counts for {today_str} ({len(updated_summary)} items)"),
+            (staff_id, detail_msg),
         )
         self.db.commit()
         return True, f"Saved sold counts for {len(updated_summary)} item(s) into Admin History.", updated_summary, 200

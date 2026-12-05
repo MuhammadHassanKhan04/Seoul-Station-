@@ -13,14 +13,16 @@
         <a href="{{ url_for('admin_history_pdf', from_date=from_date, to_date=to_date, category=selected_category, download=1) }}" class="btn btn-outline-secondary">Download PDF</a>
         <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#emailPdfModal">Email PDF</button>
         <div class="btn-group">
-            <button type="button" class="btn btn-dark dropdown-toggle" data-bs-toggle="dropdown">Download Data</button>
+            <button type="button" class="btn btn-dark dropdown-toggle" data-bs-toggle="dropdown">PDF Reports</button>
             <ul class="dropdown-menu dropdown-menu-end">
-                <li><a class="dropdown-item" href="{{ url_for('admin_export_csv', dataset='all', from_date=from_date, to_date=to_date, category=selected_category) }}">All History (CSV)</a></li>
-                <li><a class="dropdown-item" href="{{ url_for('admin_export_csv', dataset='inventory', from_date=from_date, to_date=to_date, category=selected_category) }}">Daily Stock &amp; Sales (CSV)</a></li>
-                <li><a class="dropdown-item" href="{{ url_for('admin_export_csv', dataset='transfers', from_date=from_date, to_date=to_date, category=selected_category) }}">Transfers &amp; Invoices (CSV)</a></li>
-                <li><a class="dropdown-item" href="{{ url_for('admin_export_csv', dataset='batches', from_date=from_date, to_date=to_date, category=selected_category) }}">Stock-In Batches (CSV)</a></li>
-                <li><a class="dropdown-item" href="{{ url_for('admin_export_csv', dataset='corrections', from_date=from_date, to_date=to_date, category=selected_category) }}">Corrections (CSV)</a></li>
-                <li><a class="dropdown-item" href="{{ url_for('admin_export_csv', dataset='products') }}">Products &amp; Stock (CSV)</a></li>
+                <li><a class="dropdown-item" href="{{ url_for('admin_export_pdf', dataset='all', from_date=from_date, to_date=to_date, category=selected_category) }}">Full History (PDF)</a></li>
+                <li><a class="dropdown-item" href="{{ url_for('admin_export_pdf', dataset='shortage', category=selected_category) }}">Shortage Report (PDF)</a></li>
+                <li><a class="dropdown-item" href="{{ url_for('admin_export_pdf', dataset='inventory', from_date=from_date, to_date=to_date, category=selected_category) }}">Daily Stock &amp; Sales (PDF)</a></li>
+                <li><a class="dropdown-item" href="{{ url_for('admin_export_pdf', dataset='transfers', from_date=from_date, to_date=to_date, category=selected_category) }}">Transfers &amp; Invoices (PDF)</a></li>
+                <li><a class="dropdown-item" href="{{ url_for('admin_export_pdf', dataset='batches', from_date=from_date, to_date=to_date, category=selected_category) }}">Stock-In Batches (PDF)</a></li>
+                <li><a class="dropdown-item" href="{{ url_for('admin_export_pdf', dataset='corrections', from_date=from_date, to_date=to_date, category=selected_category) }}">Corrections (PDF)</a></li>
+                <li><a class="dropdown-item" href="{{ url_for('admin_export_pdf', dataset='products') }}">Products &amp; Stock (PDF)</a></li>
+                <li><a class="dropdown-item" href="{{ url_for('admin_export_pdf', dataset='activity') }}">User Activity Log (PDF)</a></li>
             </ul>
         </div>
         <button class="btn btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#smtpSettingsModal">Email Settings</button>
@@ -81,6 +83,11 @@
     <li class="nav-item">
         <button class="nav-link" id="corrections-tab" data-bs-toggle="tab" data-bs-target="#corrections-pane" type="button">
             Corrections ({{ correction_records|length }})
+        </button>
+    </li>
+    <li class="nav-item">
+        <button class="nav-link" id="activity-tab" data-bs-toggle="tab" data-bs-target="#activity-pane" type="button">
+            User Activity ({{ activity_records|length }})
         </button>
     </li>
 </ul>
@@ -324,6 +331,46 @@
             </div>
         </div>
     </div>
+
+    <!-- Tab 5: Complete User Activity Log -->
+    <div class="tab-pane fade" id="activity-pane">
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span>Complete System &amp; User Activity Log</span>
+                <a href="{{ url_for('admin_export_pdf', dataset='activity') }}" class="btn btn-sm btn-outline-secondary py-0 px-2">Activity PDF</a>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive" style="max-height: 560px;">
+                    <table class="table table-hover mb-0">
+                        <thead>
+                            <tr>
+                                <th>Time</th>
+                                <th>User</th>
+                                <th>Role</th>
+                                <th>Action</th>
+                                <th>Details</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for a in activity_records %}
+                            <tr>
+                                <td class="small text-muted tabular-nums">{{ a.created_at[:16] }}</td>
+                                <td class="fw-medium">{{ a.user_name }}</td>
+                                <td><span class="pill pill-neutral">{{ a.user_role }}</span></td>
+                                <td><span class="pill pill-blue">{{ a.action }}</span></td>
+                                <td class="small">{{ a.details }}</td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="5" class="text-center py-4 text-muted">No user activity logged yet.</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
 </div>
 
 <!-- Email PDF Report Modal -->
@@ -370,7 +417,7 @@
 <div class="modal fade" id="smtpSettingsModal" tabindex="-1">
     <div class="modal-dialog">
         <div class="modal-content">
-            <form method="POST" action="{{ url_for('admin_save_email_settings') }}">
+            <form method="POST" action="{{ url_for('admin_save_email_settings') }}" class="ajax-email-form">
                 <div class="modal-header">
                     <h5 class="modal-title h6 fw-bold">Email SMTP Settings</h5>
                     <button type="button" class="btn-close" data-bs-dismiss="modal"></button>

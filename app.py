@@ -5,8 +5,6 @@ Supports MongoDB (MONGODB_URI), PostgreSQL (DATABASE_URL), and SQLite via unifie
 """
 
 import os
-import io
-import csv
 import json
 import datetime
 from functools import wraps
@@ -52,6 +50,15 @@ def close_db(e=None):
 
 def is_ajax():
     return request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+
+
+@app.after_request
+def add_no_cache_headers(response):
+    if request.endpoint != 'static':
+        response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+        response.headers['Pragma'] = 'no-cache'
+        response.headers['Expires'] = '0'
+    return response
 
 
 # --- Context Processor & Before Request ---
@@ -307,7 +314,7 @@ def admin_user_toggle(user_id):
         return redirect(url_for('admin_users'))
 
     store = get_store()
-    res = store.toggle_user_active(user_id)
+    res = store.toggle_user_active(user_id, actor_id=session['user_id'])
     if res:
         state_str = "activated" if res['is_active'] == 1 else "deactivated"
         flash(f"User '{res['name']}' has been {state_str}.", "info")
@@ -322,7 +329,7 @@ def admin_user_edit(user_id):
     pwd_hash = generate_password_hash(new_password, method='pbkdf2:sha256') if new_password else None
     safe_role = new_role if (new_role in ('admin', 'dispatcher', 'user') and user_id != session.get('user_id')) else None
 
-    get_store().update_user(user_id, new_password_hash=pwd_hash, new_role=safe_role)
+    get_store().update_user(user_id, new_password_hash=pwd_hash, new_role=safe_role, actor_id=session['user_id'])
     flash("User account updated.", "success")
     return redirect(url_for('admin_users'))
 
@@ -335,7 +342,7 @@ def admin_user_delete(user_id):
         flash("You cannot deactivate your own admin session.", "warning")
         return redirect(url_for('admin_users'))
 
-    get_store().deactivate_user(user_id)
+    get_store().deactivate_user(user_id, actor_id=session['user_id'])
     flash("User account deactivated (audit history preserved).", "info")
     return redirect(url_for('admin_users'))
 
@@ -463,7 +470,7 @@ def admin_product_edit(product_id):
         flash("Product name and category are required.", "danger")
         return redirect(url_for('admin_products'))
 
-    get_store().update_product(product_id, name, category_id, threshold, purchase_price, sell_price)
+    get_store().update_product(product_id, name, category_id, threshold, purchase_price, sell_price, actor_id=session['user_id'])
     flash(f"Product '{name}' updated.", "success")
     return redirect(url_for('admin_products'))
 
@@ -471,7 +478,7 @@ def admin_product_edit(product_id):
 @app.route('/admin/products/delete/<int:product_id>', methods=['POST'])
 @admin_required
 def admin_product_delete(product_id):
-    get_store().archive_product(product_id)
+    get_store().archive_product(product_id, actor_id=session['user_id'])
     flash("Product archived from active catalog (history preserved).", "info")
     return redirect(url_for('admin_products'))
 
@@ -596,7 +603,7 @@ def admin_corrections():
     )
 
 
-# --- System History + PDF + Email + CSV Export (Admin Only) ---
+# --- System History + PDF + Email Reports (Admin Only, All PDF) ---
 @app.route('/admin/history')
 @admin_required
 def admin_history():
@@ -609,6 +616,7 @@ def admin_history():
     inventory_records, transfer_records, correction_records, batch_records, short_items = store.query_history_data(
         from_date, to_date, category_id
     )
+    activity_records = store.list_activity_log(limit=150)
     smtp_cfg = store.get_smtp_config()
 
     return render_template(
@@ -619,6 +627,7 @@ def admin_history():
         correction_records=correction_records,
         batch_records=batch_records,
         short_items=short_items,
+        activity_records=activity_records,
         from_date=from_date,
         to_date=to_date,
         selected_category=category_id,
@@ -639,8 +648,9 @@ def admin_history_pdf():
     inventory_records, transfer_records, correction_records, _, short_items = store.query_history_data(
         from_date, to_date, category_id
     )
+    activity_records = store.list_activity_log(limit=150)
     pdf_bytes = pdf_utils.build_history_pdf(
-        from_date, to_date, cat_label, short_items, inventory_records, transfer_records, correction_records
+        from_date, to_date, cat_label, short_items, inventory_records, transfer_records, correction_records, activity_records
     )
 
     disp = 'attachment' if download else 'inline'
@@ -674,8 +684,9 @@ def admin_history_email_pdf():
     inventory_records, transfer_records, correction_records, _, short_items = store.query_history_data(
         from_date, to_date, category_id
     )
+    activity_records = store.list_activity_log(limit=150)
     pdf_bytes = pdf_utils.build_history_pdf(
-        from_date, to_date, cat_label, short_items, inventory_records, transfer_records, correction_records
+        from_date, to_date, cat_label, short_items, inventory_records, transfer_records, correction_records, activity_records
     )
     filename = f"seoul_station_report_{datetime.date.today().isoformat()}.pdf"
     smtp_cfg = store.get_smtp_config()
@@ -708,70 +719,34 @@ def admin_save_email_settings():
 
 
 @app.route('/admin/export/<dataset>')
+@app.route('/admin/export/pdf/<dataset>')
 @admin_required
-def admin_export_csv(dataset):
-    """Downloads any dataset as clean CSV (Excel compatible)."""
+def admin_export_pdf(dataset):
+    """Exports any dataset exclusively as a formatted PDF (no CSV)."""
     store = get_store()
     from_date = request.args.get('from_date', '')
     to_date = request.args.get('to_date', '')
     category_id = request.args.get('category', type=int)
+    view_inline = request.args.get('view', type=int)
 
+    cat_label = store.get_category_name(category_id) if category_id else 'All'
     inventory_records, transfer_records, correction_records, batch_records, short_items = store.query_history_data(
         from_date, to_date, category_id
     )
+    products_list = store.list_products_with_stock(category_id=category_id) if dataset == 'products' else []
+    activity_records = store.list_activity_log(limit=150) if dataset in ('all', 'activity') else None
 
-    output = io.StringIO()
-    writer = csv.writer(output)
-
-    if dataset == 'inventory':
-        writer.writerow(['Date', 'Product', 'Category', 'Opening', 'Received', 'Sold', 'Closing', 'Sell Price/pc', 'Sold Value', 'Recorded By', 'Notes'])
-        for r in inventory_records:
-            recv = r['day_received'] + r['night_received']
-            sell_val = float(r['sold']) * float(r['sell_price'] or 0)
-            writer.writerow([r['date'], r['product_name'], r['category_name'], r['opening_stock'], recv, r['sold'], r['closing_stock'], r['sell_price'], f"{sell_val:.2f}", r['creator_name'], r['notes'] or ''])
-    elif dataset == 'transfers':
-        writer.writerow(['Date', 'Invoice #', 'Product', 'Category', 'From', 'To', 'Quantity', 'Purchase/pc', 'Sell/pc', 'Status', 'Created By', 'Received By', 'Notes'])
-        for r in transfer_records:
-            writer.writerow([r['created_at'], r['invoice_number'] or f"TR-{r['id']}", r['product_name'], r['category_name'], r['from_location'], r['to_location'], r['quantity'], r['unit_purchase_price'], r['unit_sell_price'], r['status'], r['creator_name'], r['receiver_name'] or '', r['notes'] or ''])
-    elif dataset == 'batches':
-        writer.writerow(['Date', 'Invoice #', 'Product', 'Category', 'Qty Added', 'Remaining Qty', 'Expiry Date', 'Purchase/pc', 'Sell/pc', 'Added By', 'Notes'])
-        for r in batch_records:
-            writer.writerow([r['created_at'], r['invoice_number'] or f"PO-{r['id']}", r['product_name'], r['category_name'], r['quantity_added'], r['remaining_quantity'], r['expiry_date'], r['purchase_price'], r['sell_price'], r['creator_name'], r['notes'] or ''])
-    elif dataset == 'corrections':
-        writer.writerow(['Date', 'Product', 'Category', 'Location', 'Old Qty', 'New Qty', 'Diff', 'Reason', 'By'])
-        for r in correction_records:
-            writer.writerow([r['created_at'], r['product_name'], r['category_name'], r['location'], r['old_quantity'], r['new_quantity'], r['new_quantity'] - r['old_quantity'], r['reason'], r['creator_name']])
-    elif dataset == 'products':
-        writer.writerow(['ID', 'Product', 'Category', 'Main Warehouse', 'Branch Warehouse', 'Low Limit', 'Purchase Price/pc', 'Sell Price/pc'])
-        for p in store.list_products_with_stock():
-            writer.writerow([p['id'], p['name'], p['category_name'], p['main_stock'], p['branch_stock'], p['low_stock_threshold'], p['purchase_price'], p['sell_price']])
-    else:
-        writer.writerow(['=== SHORTAGE SUMMARY ==='])
-        writer.writerow(['Product', 'Category', 'Main Stock', 'Branch Stock', 'Threshold', 'Short By'])
-        for s in short_items:
-            writer.writerow([s['name'], s['category_name'], s['main_stock'], s['branch_stock'], s['low_stock_threshold'], max(0, s['low_stock_threshold'] - s['branch_stock'])])
-        writer.writerow([])
-        writer.writerow(['=== DAILY INVENTORY ==='])
-        writer.writerow(['Date', 'Product', 'Category', 'Opening', 'Received', 'Sold', 'Closing', 'Recorded By', 'Notes'])
-        for r in inventory_records:
-            writer.writerow([r['date'], r['product_name'], r['category_name'], r['opening_stock'], r['day_received'] + r['night_received'], r['sold'], r['closing_stock'], r['creator_name'], r['notes'] or ''])
-        writer.writerow([])
-        writer.writerow(['=== TRANSFERS ==='])
-        writer.writerow(['Date', 'Invoice #', 'Product', 'Category', 'Quantity', 'Purchase/pc', 'Sell/pc', 'Status', 'By'])
-        for r in transfer_records:
-            writer.writerow([r['created_at'], r['invoice_number'] or f"TR-{r['id']}", r['product_name'], r['category_name'], r['quantity'], r['unit_purchase_price'], r['unit_sell_price'], r['status'], r['creator_name']])
-        writer.writerow([])
-        writer.writerow(['=== CORRECTIONS ==='])
-        writer.writerow(['Date', 'Product', 'Location', 'Old', 'New', 'Reason', 'By'])
-        for r in correction_records:
-            writer.writerow([r['created_at'], r['product_name'], r['location'], r['old_quantity'], r['new_quantity'], r['reason'], r['creator_name']])
-
-    csv_bytes = output.getvalue().encode('utf-8-sig')
-    filename = f"seoul_station_{dataset}_{datetime.date.today().isoformat()}.csv"
+    pdf_bytes = pdf_utils.build_dataset_pdf(
+        dataset, from_date, to_date, cat_label,
+        short_items, inventory_records, transfer_records, correction_records,
+        batch_records, products_list, activity_records,
+    )
+    disp = 'inline' if view_inline else 'attachment'
+    filename = f"seoul_station_{dataset}_{datetime.date.today().isoformat()}.pdf"
     return Response(
-        csv_bytes,
-        mimetype='text/csv',
-        headers={'Content-Disposition': f'attachment; filename={filename}'},
+        pdf_bytes,
+        mimetype='application/pdf',
+        headers={'Content-Disposition': f'{disp}; filename={filename}'},
     )
 
 
@@ -877,6 +852,7 @@ def admin_notifications():
     store = get_store()
     notifications = store.list_admin_notifications(limit=150)
     expiring_batches = store.get_expiring_batches(days=14, only_undismissed=False)
+    activity_logs = store.list_activity_log(limit=100)
     unread_notifs = sum(1 for n in notifications if n['is_read'] == 0)
     undismissed_expiry = sum(1 for b in expiring_batches if b['is_alert_dismissed'] == 0)
 
@@ -884,6 +860,7 @@ def admin_notifications():
         'admin/notifications.html',
         notifications=notifications,
         expiring_batches=expiring_batches,
+        activity_logs=activity_logs,
         unread_count=unread_notifs + undismissed_expiry,
     )
 

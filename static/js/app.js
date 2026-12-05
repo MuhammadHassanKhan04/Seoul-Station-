@@ -29,7 +29,11 @@ async function postJsonSafe(url, fetchOptions) {
     }
     const raw = await res.text();
     try {
-        return JSON.parse(raw);
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.ok) {
+            window.__ssLastMutationAt = Date.now();
+        }
+        return parsed;
     } catch (e) {
         return { ok: false, error: `Server returned HTTP ${res.status}. Please refresh and try again.` };
     }
@@ -369,6 +373,12 @@ document.addEventListener('DOMContentLoaded', function() {
                         navBadge.textContent = nxt;
                         navBadge.classList.toggle('d-none', nxt === 0);
                     }
+                    const btnBadge = document.getElementById('btn-receive-badge');
+                    if (btnBadge) {
+                        const nxtBtn = Math.max(0, (parseInt(btnBadge.textContent) || 1) - 1);
+                        btnBadge.textContent = nxtBtn;
+                        btnBadge.classList.toggle('d-none', nxtBtn === 0);
+                    }
                     const kpiPending = document.getElementById('kpi-pending-count');
                     if (kpiPending) {
                         kpiPending.textContent = Math.max(0, (parseInt(kpiPending.textContent) || 1) - 1);
@@ -411,6 +421,83 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
             } catch (err) {
                 showToast('Connection error confirming receipt. Please check your connection and try again.', 'danger');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        });
+    });
+
+    // 4b. Smooth AJAX Add Stock to Main Warehouse (Products page)
+    document.querySelectorAll('.ajax-stock-in-form').forEach(form => {
+        form.addEventListener('submit', async function(e) {
+            e.preventDefault();
+            const btn = this.querySelector('button[type="submit"]');
+            if (btn) btn.disabled = true;
+            try {
+                const actionUrl = this.getAttribute('action');
+                const data = await postJsonSafe(actionUrl, {
+                    method: 'POST',
+                    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                    body: new FormData(this)
+                });
+                if (data.authExpired) {
+                    showToast(data.error, 'danger');
+                    setTimeout(() => { window.location.href = '/login'; }, 800);
+                    return;
+                }
+                if (data.ok) {
+                    showToast(data.message, 'success');
+                    const modalEl = this.closest('.modal');
+                    const m = modalEl ? bootstrap.Modal.getInstance(modalEl) : null;
+                    if (m) m.hide();
+
+                    const row = document.querySelector(`[data-product-row="${data.product_id}"]`);
+                    if (row) {
+                        const mainCell = row.querySelector('.main-stock-cell');
+                        if (mainCell) mainCell.textContent = data.main_stock;
+                        const pCell = row.querySelector('.purchase-price-cell');
+                        if (pCell) pCell.textContent = Number(data.purchase_price || 0).toFixed(2);
+                        const sCell = row.querySelector('.sell-price-cell');
+                        if (sCell) sCell.textContent = Number(data.sell_price || 0).toFixed(2);
+                        const expCell = row.querySelector('.next-expiry-cell');
+                        if (expCell && data.next_expiry) {
+                            expCell.innerHTML = `<span class="text-muted">${data.next_expiry}</span>`;
+                        }
+                        const stockBtn = row.querySelector('button[data-bs-target="#addStockModal"]');
+                        if (stockBtn) {
+                            stockBtn.setAttribute('onclick', `openAddStockFor(${data.product_id}, ${data.purchase_price || 0}, ${data.sell_price || 0})`);
+                        }
+                    }
+
+                    const selOpt = document.querySelector(`#add-stock-product-select option[value="${data.product_id}"]`);
+                    if (selOpt) {
+                        selOpt.dataset.purchase = data.purchase_price || 0;
+                        selOpt.dataset.sell = data.sell_price || 0;
+                        const labelPrefix = selOpt.textContent.split('—')[0].trim();
+                        selOpt.textContent = `${labelPrefix} — Main: ${data.main_stock}`;
+                    }
+
+                    const batchTbody = document.querySelector('#recent-batches-table tbody');
+                    if (batchTbody && data.batch_id) {
+                        const emptyRow = batchTbody.querySelector('td[colspan]');
+                        if (emptyRow) emptyRow.closest('tr').remove();
+                        const tr = document.createElement('tr');
+                        tr.innerHTML = `<td class="small text-muted tabular-nums">Just now</td>
+                            <td class="small fw-semibold tabular-nums">${data.invoice_number}</td>
+                            <td class="fw-medium">${data.product_name}</td>
+                            <td class="text-end tabular-nums">${data.quantity}</td>
+                            <td class="text-end tabular-nums fw-semibold">${data.quantity}</td>
+                            <td class="small tabular-nums">${data.expiry_date}</td>
+                            <td class="text-end tabular-nums">${Number(data.purchase_price || 0).toFixed(2)}</td>
+                            <td class="text-end"><a href="/invoice/batch/${data.batch_id}" class="btn btn-sm btn-outline-secondary py-0 px-2">Invoice</a></td>`;
+                        batchTbody.prepend(tr);
+                    }
+                    this.reset();
+                } else {
+                    showToast(data.error || 'Failed to add stock.', 'danger');
+                }
+            } catch (err) {
+                showToast('Connection error adding stock. Please try again.', 'danger');
             } finally {
                 if (btn) btn.disabled = false;
             }
@@ -770,13 +857,36 @@ document.addEventListener('DOMContentLoaded', function() {
     setupTableSearch('table-search-input', 'searchable-table');
     setupCategoryFilter('filter-pills', 'filterable-item');
 
-    // 10. Cross-browser real-time sync polling
+    // 10. Cross-browser real-time auto-refresh & sync polling
     const userRole = document.body.dataset.userRole;
     if (userRole === 'admin' || userRole === 'user' || userRole === 'dispatcher') {
         let baselineTransferId = null;
         let baselineNotifId = null;
-        const path = window.location.pathname;
-        const isEditingSheet = path.includes('/inventory') || (path === '/user/dashboard' && document.activeElement && document.activeElement.classList.contains('staff-sold-input'));
+        let baselineActivityId = null;
+        let pendingAutoRefresh = false;
+
+        function isBusyEditingOrModal() {
+            if (document.querySelector('.modal.show')) return true;
+            const ae = document.activeElement;
+            if (ae && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName)) return true;
+            return false;
+        }
+
+        function tryAutoRefreshNow() {
+            if (Date.now() - (window.__ssLastMutationAt || 0) <= 3000) return;
+            if (!isBusyEditingOrModal()) {
+                window.location.reload();
+            } else {
+                pendingAutoRefresh = true;
+            }
+        }
+
+        document.addEventListener('focusout', () => {
+            if (pendingAutoRefresh) setTimeout(tryAutoRefreshNow, 250);
+        });
+        document.addEventListener('hidden.bs.modal', () => {
+            if (pendingAutoRefresh) setTimeout(tryAutoRefreshNow, 150);
+        });
 
         async function pollLiveStatus() {
             if (document.hidden) return;
@@ -793,54 +903,53 @@ document.addEventListener('DOMContentLoaded', function() {
                         badge.textContent = data.pending_count;
                         badge.classList.toggle('d-none', data.pending_count === 0);
                     }
-                    if (baselineTransferId === null) {
-                        baselineTransferId = data.latest_transfer_id;
-                    } else if (data.latest_transfer_id > baselineTransferId) {
-                        baselineTransferId = data.latest_transfer_id;
-                        if (path.includes('/user/receive')) {
-                            window.location.reload();
-                        } else {
-                            const banner = document.getElementById('live-sync-banner');
-                            const text = document.getElementById('live-sync-text');
-                            if (banner && text) {
-                                text.textContent = 'New stock dispatched from Main Warehouse. Refresh or open Receive Stock.';
-                                banner.classList.remove('d-none');
-                                banner.classList.add('d-flex');
-                            }
-                            showToast('New shipment dispatched from Main Warehouse!', 'warning');
+                    const btnBadge = document.getElementById('btn-receive-badge');
+                    if (btnBadge) {
+                        btnBadge.textContent = data.pending_count;
+                        btnBadge.classList.toggle('d-none', data.pending_count === 0);
+                    }
+                } else if (data.role === 'admin') {
+                    const badge = document.getElementById('nav-alerts-badge');
+                    if (badge) {
+                        badge.textContent = data.unread_count;
+                        badge.classList.toggle('d-none', data.unread_count === 0);
+                    }
+                }
+
+                if (baselineTransferId === null) {
+                    baselineTransferId = data.latest_transfer_id;
+                } else if (data.latest_transfer_id > baselineTransferId) {
+                    baselineTransferId = data.latest_transfer_id;
+                    if (typeof refreshTransferStockFromServer === 'function') {
+                        refreshTransferStockFromServer();
+                    }
+                    if (data.role === 'user') {
+                        showToast('New shipment dispatched from Main Warehouse!', 'warning');
+                    }
+                }
+
+                if (data.role === 'admin') {
+                    if (baselineNotifId === null) {
+                        baselineNotifId = data.latest_notif_id;
+                    } else if (data.latest_notif_id > baselineNotifId) {
+                        baselineNotifId = data.latest_notif_id;
+                        if (Date.now() - (window.__ssLastMutationAt || 0) > 3000) {
+                            showToast('New user activity alert received!', 'warning');
                         }
                     }
-                } else if (data.role === 'admin' || data.role === 'dispatcher') {
-                    if (data.role === 'admin') {
-                        const badge = document.getElementById('nav-alerts-badge');
-                        if (badge) {
-                            badge.textContent = data.unread_count;
-                            badge.classList.toggle('d-none', data.unread_count === 0);
-                        }
-                        if (baselineNotifId === null) {
-                            baselineNotifId = data.latest_notif_id;
-                        } else if (data.latest_notif_id > baselineNotifId) {
-                            baselineNotifId = data.latest_notif_id;
-                            if (!isEditingSheet && (path.includes('/admin/dashboard') || path.includes('/admin/notifications'))) {
-                                window.location.reload();
-                            } else {
-                                showToast('New user activity alert received!', 'warning');
-                            }
-                        }
-                    }
-                    if (baselineTransferId === null) {
-                        baselineTransferId = data.latest_transfer_id;
-                    } else if (data.latest_transfer_id > baselineTransferId) {
-                        baselineTransferId = data.latest_transfer_id;
-                        if (typeof refreshTransferStockFromServer === 'function') {
-                            refreshTransferStockFromServer();
-                        }
-                    }
+                }
+
+                const actId = data.latest_activity_id || 0;
+                if (baselineActivityId === null) {
+                    baselineActivityId = actId;
+                } else if (actId > baselineActivityId) {
+                    baselineActivityId = actId;
+                    tryAutoRefreshNow();
                 }
             } catch (e) {}
         }
 
         pollLiveStatus();
-        setInterval(pollLiveStatus, 4000);
+        setInterval(pollLiveStatus, 2500);
     }
 });

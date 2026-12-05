@@ -287,24 +287,29 @@ def run_backend_suite(backend_label):
         assert_true(staff_client.get('/user/receive').status_code == 200, "Staff receive failed")
         assert_true(staff_client.get('/user/history').status_code == 200, "Staff history failed")
 
-        print(f"[{backend_label}] 6. Admin Alerts, History, Shortage Report, PDF, CSV & Email PDF...")
+        print(f"[{backend_label}] 6. Admin Alerts (Sold Details + Activity Feed), History, PDF-Only Exports & Email PDF...")
         r_notifs = admin_client.get('/admin/notifications')
         notifs_html = r_notifs.get_data(as_text=True)
         assert_true(r_notifs.status_code == 200 and '37 units' in notifs_html and 'SHORTAGE ALERT' in notifs_html, "Admin alert missing 37 units short alert")
+        assert_true('Sold 15 (Rem: 37)' in notifs_html and 'SALES REPORT' in notifs_html, "Admin alert missing per-item sold count details!")
         assert_true(created_product_name in notifs_html, "Admin notifications missing test product expiry alert")
 
         r_read_all = admin_client.post('/admin/notifications/read-all', headers={'X-Requested-With': 'XMLHttpRequest'})
         assert_true(r_read_all.status_code == 200 and r_read_all.get_json()['ok'], "Read-all alerts failed")
 
         r_hist = admin_client.get('/admin/history')
-        assert_true(r_hist.status_code == 200 and created_product_name in r_hist.get_data(as_text=True), "Admin history missing test product")
+        hist_html = r_hist.get_data(as_text=True)
+        assert_true(r_hist.status_code == 200 and created_product_name in hist_html, "Admin history missing test product")
+        assert_true('(CSV)' not in hist_html and 'Download CSV' not in hist_html, "CSV export link still found in history UI!")
 
         r_hist_pdf = admin_client.get('/admin/history/pdf')
         assert_true(r_hist_pdf.status_code == 200 and r_hist_pdf.mimetype == 'application/pdf' and r_hist_pdf.data.startswith(b'%PDF'), "History PDF invalid")
 
-        for ds in ['all', 'inventory', 'transfers', 'batches', 'corrections', 'products']:
-            rc = admin_client.get(f'/admin/export/{ds}')
-            assert_true(rc.status_code == 200 and 'text/csv' in rc.content_type, f"Export CSV {ds} failed")
+        for ds in ['all', 'shortage', 'inventory', 'transfers', 'batches', 'corrections', 'products', 'activity']:
+            rp_pdf = admin_client.get(f'/admin/export/pdf/{ds}')
+            assert_true(rp_pdf.status_code == 200 and rp_pdf.mimetype == 'application/pdf' and rp_pdf.data.startswith(b'%PDF'), f"Export PDF {ds} failed")
+            rp_legacy = admin_client.get(f'/admin/export/{ds}')
+            assert_true(rp_legacy.status_code == 200 and rp_legacy.mimetype == 'application/pdf' and rp_legacy.data.startswith(b'%PDF'), f"Legacy export route {ds} must return PDF")
 
         r_smtp = admin_client.post('/admin/settings/email', data={
             'smtp_host': 'smtp.example.com',
@@ -335,7 +340,14 @@ def run_backend_suite(backend_label):
             assert_true(rp.status_code == 200, f"Admin page failed {url}: {rp.status_code}")
 
         r_live = admin_client.get('/api/live-status')
-        assert_true(r_live.status_code == 200 and 'unread_count' in r_live.get_json(), "Live status JSON invalid")
+        live_json = r_live.get_json()
+        assert_true(r_live.status_code == 200 and 'unread_count' in live_json and 'latest_activity_id' in live_json, f"Live status JSON invalid: {live_json}")
+        assert_true('no-store' in (r_live.headers.get('Cache-Control') or ''), "Missing no-store Cache-Control header")
+
+        # Verify no CSV links exist on products or transfer pages
+        prods_html = admin_client.get('/admin/products').get_data(as_text=True)
+        tr_html = admin_client.get('/admin/transfer').get_data(as_text=True)
+        assert_true('CSV' not in prods_html and 'CSV' not in tr_html, "Found removed CSV button on Products or Transfer page")
 
         r_sdata = admin_client.get('/api/stock-data')
         sdata_list = r_sdata.get_json()

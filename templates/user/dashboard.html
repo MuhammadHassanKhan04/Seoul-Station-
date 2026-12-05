@@ -12,7 +12,7 @@
         <a href="{{ url_for('receive_stock') }}" class="btn btn-outline-secondary">
             Receive Stock
             {% if pending_transfers|length > 0 %}
-            <span class="nav-notif-dot">{{ pending_transfers|length }}</span>
+            <span class="nav-notif-dot" id="btn-receive-badge">{{ pending_transfers|length }}</span>
             {% endif %}
         </a>
         <button type="button" class="btn btn-primary" onclick="saveAllStaffSold()">Save All Sold</button>

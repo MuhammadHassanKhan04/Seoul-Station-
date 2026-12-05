@@ -9,7 +9,7 @@
         <p class="page-subtitle">Manage Main &amp; Branch warehouse stock, unit prices, expiry dates, and purchase invoices.</p>
     </div>
     <div class="d-flex flex-wrap gap-2">
-        <a href="{{ url_for('admin_export_csv', dataset='products') }}" class="btn btn-outline-secondary">Download CSV</a>
+        <a href="{{ url_for('admin_export_pdf', dataset='products') }}" class="btn btn-outline-secondary">Download Stock PDF</a>
         <button class="btn btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#addProductModal">New Product</button>
         <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addStockModal">Add Main Stock</button>
     </div>
@@ -79,9 +79,9 @@
                             <span class="fw-semibold">{{ p.branch_stock }}</span>
                             {% endif %}
                         </td>
-                        <td class="text-end tabular-nums text-muted">{{ "%.2f"|format(p.purchase_price or 0) }}</td>
-                        <td class="text-end tabular-nums text-muted">{{ "%.2f"|format(p.sell_price or 0) }}</td>
-                        <td class="small tabular-nums">
+                        <td class="text-end tabular-nums text-muted purchase-price-cell">{{ "%.2f"|format(p.purchase_price or 0) }}</td>
+                        <td class="text-end tabular-nums text-muted sell-price-cell">{{ "%.2f"|format(p.sell_price or 0) }}</td>
+                        <td class="small tabular-nums next-expiry-cell">
                             {% if p.next_expiry and (p.main_stock + p.branch_stock) > 0 %}
                                 {% if p.next_expiry <= expiring_cutoff %}
                                 <span class="pill pill-danger">{{ p.next_expiry }}</span>
@@ -167,11 +167,11 @@
 <div class="card">
     <div class="card-header d-flex justify-content-between align-items-center">
         <span>Recent Stock-In Batches &amp; Purchase Invoices</span>
-        <a href="{{ url_for('admin_export_csv', dataset='batches') }}" class="btn btn-sm btn-outline-secondary py-0 px-2">Export Batches CSV</a>
+        <a href="{{ url_for('admin_export_pdf', dataset='batches') }}" class="btn btn-sm btn-outline-secondary py-0 px-2">Batches PDF</a>
     </div>
     <div class="card-body p-0">
         <div class="table-responsive">
-            <table class="table table-hover mb-0">
+            <table class="table table-hover mb-0" id="recent-batches-table">
                 <thead>
                     <tr>
                         <th>Date</th>
@@ -213,7 +213,7 @@
 <div class="modal fade" id="addStockModal" tabindex="-1">
     <div class="modal-dialog">
         <div class="modal-content">
-            <form method="POST" action="{{ url_for('admin_product_add_stock') }}">
+            <form method="POST" action="{{ url_for('admin_product_add_stock') }}" class="ajax-stock-in-form">
                 <div class="modal-header">
                     <h5 class="modal-title h6 fw-bold">Add Stock to Main Warehouse</h5>
                     <button type="button" class="btn-close" data-bs-dismiss="modal"></button>

@@ -233,15 +233,17 @@ class MongoStore:
         self.log_activity(creator_id, 'CREATE_USER', f"Created account {name} ({email}) as {role}")
         return True, f"User account for '{name}' created successfully."
 
-    def toggle_user_active(self, user_id):
+    def toggle_user_active(self, user_id, actor_id=None):
         user = self.get_user_by_id(user_id)
         if not user:
             return None
         new_status = 0 if user['is_active'] == 1 else 1
         self.db.users.update_one({'id': int(user_id)}, {'$set': {'is_active': new_status}})
+        if actor_id:
+            self.log_activity(actor_id, 'TOGGLE_USER', f"{'Activated' if new_status == 1 else 'Deactivated'} user {user['name']}")
         return {'name': user['name'], 'is_active': new_status}
 
-    def update_user(self, user_id, new_password_hash=None, new_role=None):
+    def update_user(self, user_id, new_password_hash=None, new_role=None, actor_id=None):
         updates = {}
         if new_password_hash:
             updates['password_hash'] = new_password_hash
@@ -249,9 +251,13 @@ class MongoStore:
             updates['role'] = new_role
         if updates:
             self.db.users.update_one({'id': int(user_id)}, {'$set': updates})
+            if actor_id:
+                self.log_activity(actor_id, 'EDIT_USER', f"Updated user #{user_id}")
 
-    def deactivate_user(self, user_id):
+    def deactivate_user(self, user_id, actor_id=None):
         self.db.users.update_one({'id': int(user_id)}, {'$set': {'is_active': 0}})
+        if actor_id:
+            self.log_activity(actor_id, 'DEACTIVATE_USER', f"Deactivated user #{user_id}")
 
     def log_activity(self, user_id, action, details, commit=True):
         aid = _next_id(self.db, 'activity_log')
@@ -262,6 +268,17 @@ class MongoStore:
             'details': details,
             'created_at': _now_str(),
         })
+
+    def list_activity_log(self, limit=150):
+        users = self._user_map()
+        rows = [_clean(a) for a in self.db.activity_log.find({})]
+        rows.sort(key=lambda a: (a.get('created_at', ''), a['id']), reverse=True)
+        rows = rows[:limit]
+        for a in rows:
+            u = users.get(a.get('user_id'), {})
+            a['user_name'] = u.get('name') or 'System'
+            a['user_role'] = u.get('role') or '-'
+        return rows
 
     # ------------------------------------------
     # Notifications & Expiry Helpers
@@ -408,7 +425,9 @@ class MongoStore:
 
     def get_live_status(self, role):
         max_tr_doc = self.db.stock_transfers.find_one({}, sort=[('id', DESCENDING)])
+        max_act_doc = self.db.activity_log.find_one({}, sort=[('id', DESCENDING)])
         latest_tr = max_tr_doc['id'] if max_tr_doc else 0
+        latest_act = max_act_doc['id'] if max_act_doc else 0
 
         if role == 'admin':
             unread_count = self.count_unread_admin_alerts()
@@ -418,13 +437,19 @@ class MongoStore:
                 'unread_count': unread_count,
                 'latest_notif_id': max_n_doc['id'] if max_n_doc else 0,
                 'latest_transfer_id': latest_tr,
+                'latest_activity_id': latest_act,
             }
         if role == 'dispatcher':
-            return {'role': 'dispatcher', 'latest_transfer_id': latest_tr}
+            return {
+                'role': 'dispatcher',
+                'latest_transfer_id': latest_tr,
+                'latest_activity_id': latest_act,
+            }
         return {
             'role': 'user',
             'pending_count': self.get_pending_transfer_count(),
             'latest_transfer_id': latest_tr,
+            'latest_activity_id': latest_act,
         }
 
     # ------------------------------------------
@@ -559,13 +584,22 @@ class MongoStore:
             'created_at': ts,
         })
         self.log_activity(creator_id, 'STOCK_IN', f"Added {quantity} units of {prod['name']} to Main Warehouse (Exp: {expiry_date}, {inv_num})")
+        exp_dates = [b.get('expiry_date', '') for b in self.db.stock_batches.find({'product_id': pid, 'remaining_quantity': {'$gt': 0}}) if b.get('expiry_date')]
+        next_exp = min(exp_dates) if exp_dates else expiry_date
         return True, f"Added {quantity} units of {prod['name']} to Main Warehouse ({inv_num}, Exp: {expiry_date}).", {
             'batch_id': bid,
+            'product_id': pid,
+            'product_name': prod['name'],
+            'quantity': int(quantity),
+            'expiry_date': expiry_date,
+            'next_expiry': next_exp,
+            'purchase_price': float(unit_purchase),
+            'sell_price': float(unit_sell),
             'invoice_number': inv_num,
             'main_stock': int(stock_doc['quantity']) if stock_doc else int(quantity),
         }, 200
 
-    def update_product(self, product_id, name, category_id, threshold, purchase_price, sell_price):
+    def update_product(self, product_id, name, category_id, threshold, purchase_price, sell_price, actor_id=None):
         self.db.products.update_one(
             {'id': int(product_id)},
             {'$set': {
@@ -576,9 +610,13 @@ class MongoStore:
                 'sell_price': float(sell_price),
             }},
         )
+        if actor_id:
+            self.log_activity(actor_id, 'EDIT_PRODUCT', f"Edited product {name} (Buy: {purchase_price:.2f}, Sell: {sell_price:.2f})")
 
-    def archive_product(self, product_id):
+    def archive_product(self, product_id, actor_id=None):
         self.db.products.update_one({'id': int(product_id)}, {'$set': {'is_active': 0}})
+        if actor_id:
+            self.log_activity(actor_id, 'ARCHIVE_PRODUCT', f"Archived product #{product_id}")
 
     def list_recent_batches(self, limit=15):
         prods = self._prod_map()
@@ -907,6 +945,7 @@ class MongoStore:
 
         if actor_role != 'admin':
             self.create_admin_alert(actor_id, f"Staff {actor_name} updated daily inventory for {date_str}.", notif_type='sales')
+        self.log_activity(actor_id, 'ADMIN_INVENTORY', f"Saved daily inventory sheet for {date_str} ({len(validated)} products)")
         return True, f"Inventory for {date_str} saved permanently to history."
 
     def get_user_dashboard_data(self, today_str):
@@ -1027,12 +1066,25 @@ class MongoStore:
 
             updated_summary.append({'product_id': prod_id, 'sold': sold, 'remaining': closing})
 
-        self.create_admin_alert(
-            staff_id,
-            f"Staff {staff_name} saved daily sold counts for {today_str} ({len(updated_summary)} product(s) updated).",
-            notif_type='sales',
-        )
-        self.log_activity(staff_id, 'STAFF_SOLD', f"Updated daily sold counts for {today_str} ({len(updated_summary)} items)")
+        sold_parts = []
+        total_sold_pcs = 0
+        for s_item in staged:
+            p_id, _, _, _, s_qty, _, rem_qty, _ = s_item
+            total_sold_pcs += s_qty
+            if s_qty > 0:
+                p_nm = prods[p_id]['name']
+                sold_parts.append(f"{p_nm}: Sold {s_qty} (Rem: {rem_qty})")
+
+        if sold_parts:
+            preview = ', '.join(sold_parts[:8])
+            if len(sold_parts) > 8:
+                preview += f" (+{len(sold_parts) - 8} more)"
+            detail_msg = f"SALES REPORT: Staff {staff_name} ({today_str}) — {preview} | Total Sold: {total_sold_pcs} units."
+        else:
+            detail_msg = f"Staff {staff_name} saved daily sold sheet for {today_str} (Total Sold: 0 units across {len(updated_summary)} items)."
+
+        self.create_admin_alert(staff_id, detail_msg, notif_type='sales')
+        self.log_activity(staff_id, 'STAFF_SOLD', detail_msg)
         return True, f"Saved sold counts for {len(updated_summary)} item(s) into Admin History.", updated_summary, 200
 
     def send_staff_short_alert(self, product_id, note, staff_id, staff_name):
