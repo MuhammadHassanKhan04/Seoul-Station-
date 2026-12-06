@@ -9,6 +9,7 @@
         <p class="page-subtitle">Today ({{ today_str }}): Confirm incoming deliveries, enter Sold units at night, or alert Admin on short items.</p>
     </div>
     <div class="d-flex flex-wrap gap-2">
+        <a href="{{ url_for('download_current_sheet_pdf') }}" class="btn btn-outline-secondary">Download Sheet PDF</a>
         <a href="{{ url_for('export_stock_pdf') }}" class="btn btn-outline-secondary">Download Stock PDF</a>
         <a href="{{ url_for('receive_stock') }}" class="btn btn-outline-secondary">
             Receive Stock
@@ -16,7 +17,7 @@
             <span class="nav-notif-dot" id="btn-receive-badge">{{ pending_transfers|length }}</span>
             {% endif %}
         </a>
-        <button type="button" class="btn btn-primary" onclick="saveAllStaffSold()">Save All Sold</button>
+        <button type="button" class="btn btn-primary" onclick="saveAndCloseDaySheet(this)">Save &amp; Close Day Sheet</button>
     </div>
 </div>
 
@@ -115,6 +116,29 @@
     {% endfor %}
 </div>
 
+<!-- Last Closed Sheet Download Card -->
+<div id="latest-closed-sheet-banner" class="card mb-3 border-success {% if not latest_closed_sheet %}d-none{% endif %}">
+    <div class="card-body py-2 px-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div class="small" id="latest-closed-sheet-text">
+            {% if latest_closed_sheet %}
+            <strong>Last Closed Sheet #{{ latest_closed_sheet.id }} ({{ latest_closed_sheet.sheet_date }}):</strong>
+            Opening {{ latest_closed_sheet.total_opening }} &middot;
+            Day Receive {{ latest_closed_sheet.total_received }} &middot;
+            Sold {{ latest_closed_sheet.total_sold }} &middot;
+            Closing Total {{ latest_closed_sheet.total_closing }}
+            {% endif %}
+        </div>
+        <div class="d-flex gap-2">
+            <a id="latest-closed-view-btn"
+               href="{% if latest_closed_sheet %}{{ url_for('view_closed_sheet', sheet_id=latest_closed_sheet.id) }}{% else %}#{% endif %}"
+               class="btn btn-sm btn-outline-secondary py-1 px-2">View Sheet</a>
+            <a id="latest-closed-pdf-btn"
+               href="{% if latest_closed_sheet %}{{ url_for('download_closed_sheet_pdf', sheet_id=latest_closed_sheet.id, download=1) }}{% else %}#{% endif %}"
+               class="btn btn-sm btn-success py-1 px-2">Download Closed Sheet PDF</a>
+        </div>
+    </div>
+</div>
+
 <!-- Filters & Search -->
 <div class="card mb-3">
     <div class="card-body py-2 px-3">
@@ -138,23 +162,23 @@
     </div>
 </div>
 
-<!-- Branch Stock & Night Sold Table -->
+<!-- Branch Stock & Daily Sales Sheet -->
 <div class="card">
     <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
-        <span>Branch Stock &amp; Today's Sold Units</span>
-        <span class="small text-muted fw-normal">Enter Sold count only &mdash; Remaining updates automatically and saves to Admin History</span>
+        <span>Branch Daily Sheet &mdash; {{ today_str }}</span>
+        <span class="small text-muted fw-normal">Total = Opening Stock + Day Receive &minus; Sold. Saving &amp; Closing Day rolls Total into Next Opening Stock and shares Sheet with Admin.</span>
     </div>
     <div class="card-body p-0">
         <div class="table-responsive" style="max-height: 62vh;">
             <table class="table table-hover align-middle mb-0" id="searchable-table">
                 <thead>
                     <tr>
-                        <th>Product</th>
+                        <th>Product Name</th>
                         <th>Category</th>
-                        <th class="text-end">Opening</th>
-                        <th class="text-end">Received</th>
-                        <th class="text-center">Sold (Today)</th>
-                        <th class="text-end">Remaining</th>
+                        <th class="text-end">Opening Stock</th>
+                        <th class="text-end">Day Receive</th>
+                        <th class="text-center">Sold</th>
+                        <th class="text-end">Total</th>
                         <th class="text-end">Actions</th>
                     </tr>
                 </thead>
@@ -168,7 +192,7 @@
                         data-received="{{ row.received_today }}">
                         <td class="fw-medium product-name-cell">{{ row.name }}</td>
                         <td><span class="pill pill-neutral">{{ row.category_name }}</span></td>
-                        <td class="text-end tabular-nums text-muted">{{ row.opening }}</td>
+                        <td class="text-end tabular-nums text-muted staff-opening-cell">{{ row.opening }}</td>
                         <td class="text-end tabular-nums fw-semibold staff-received-cell" style="color: var(--ss-blue);">{{ row.received_today }}</td>
                         <td class="text-center">
                             <input type="number" min="0"
@@ -182,10 +206,10 @@
                             {{ row.remaining }}
                             {% endif %}
                         </td>
-                        <td class="text-end">
-                            <div class="d-inline-flex gap-1">
-                                <button type="button" class="btn btn-sm btn-primary py-1 px-2" onclick="saveSingleStaffSold({{ row.id }}, this)">Save</button>
-                                <button type="button" class="btn btn-sm btn-outline-danger py-1 px-2"
+                        <td class="text-end text-nowrap">
+                            <div class="d-inline-flex gap-1 text-nowrap">
+                                <button type="button" class="btn btn-sm btn-primary py-1 px-2 text-nowrap" onclick="saveSingleStaffSold({{ row.id }}, this)">Save</button>
+                                <button type="button" class="btn btn-sm btn-outline-danger py-1 px-2 text-nowrap"
                                         onclick="openShortAlertModal({{ row.id }}, '{{ row.name|e }}', {{ row.remaining }})"
                                         data-bs-toggle="modal" data-bs-target="#shortAlertModal">
                                     Short Alert
@@ -195,11 +219,26 @@
                     </tr>
                     {% endfor %}
                 </tbody>
+                <tfoot class="table-light fw-bold">
+                    <tr>
+                        <td>SHEET TOTAL</td>
+                        <td>{{ stock_rows|length }} items</td>
+                        <td class="text-end tabular-nums" id="sheet-foot-opening">{{ stock_rows|sum(attribute='opening') }}</td>
+                        <td class="text-end tabular-nums" style="color: var(--ss-blue);" id="sheet-foot-received">{{ stock_rows|sum(attribute='received_today') }}</td>
+                        <td class="text-center tabular-nums text-danger" id="sheet-foot-sold">{{ stock_rows|sum(attribute='sold_today') }}</td>
+                        <td class="text-end tabular-nums" id="sheet-foot-total">{{ stock_rows|sum(attribute='remaining') }}</td>
+                        <td></td>
+                    </tr>
+                </tfoot>
             </table>
         </div>
     </div>
-    <div class="card-footer bg-white border-top d-flex justify-content-end py-3">
-        <button type="button" class="btn btn-primary px-4" onclick="saveAllStaffSold()">Save All Sold</button>
+    <div class="card-footer bg-white border-top d-flex flex-wrap justify-content-between align-items-center gap-2 py-3">
+        <a href="{{ url_for('download_current_sheet_pdf') }}" class="btn btn-outline-secondary">Download Sheet PDF</a>
+        <div class="d-flex flex-wrap gap-2">
+            <button type="button" class="btn btn-outline-primary" onclick="saveAllStaffSold()">Save Draft</button>
+            <button type="button" class="btn btn-primary px-4" onclick="saveAndCloseDaySheet(this)">Save &amp; Close Day Sheet</button>
+        </div>
     </div>
 </div>
 

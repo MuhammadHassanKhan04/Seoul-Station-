@@ -4,6 +4,7 @@ Enforces atomic stock transfers, double-confirm protection, and non-negative sto
 """
 
 import os
+import json
 import datetime
 
 
@@ -124,11 +125,11 @@ class SqlStore:
     # ------------------------------------------
     # Notifications & Expiry Helpers
     # ------------------------------------------
-    def create_admin_alert(self, from_user_id, message, notif_type='activity', transfer_id=None, product_id=None, commit=False):
+    def create_admin_alert(self, from_user_id, message, notif_type='activity', transfer_id=None, product_id=None, sheet_id=None, commit=False):
         self.db.execute(
-            """INSERT INTO notifications (transfer_id, from_user, to_role, message, is_read, notif_type, product_id)
-               VALUES (?, ?, 'admin', ?, 0, ?, ?)""",
-            (transfer_id, from_user_id, message, notif_type, product_id),
+            """INSERT INTO notifications (transfer_id, from_user, to_role, message, is_read, notif_type, product_id, sheet_id)
+               VALUES (?, ?, 'admin', ?, 0, ?, ?, ?)""",
+            (transfer_id, from_user_id, message, notif_type, product_id, sheet_id),
         )
         if commit:
             self.db.commit()
@@ -589,8 +590,20 @@ class SqlStore:
         params.append(limit)
         return self.db.execute(query, params).fetchall()
 
+    def _ensure_open_sheet_date(self, today_str):
+        row = self.db.execute("SELECT MAX(sheet_date) FROM open_branch_sheet").fetchone()
+        prev_date = row[0] if (row and row[0]) else None
+        if prev_date and prev_date < today_str:
+            self.db.execute(
+                "UPDATE open_branch_sheet SET day_received = 0, sold = 0, sheet_date = ?, updated_at = CURRENT_TIMESTAMP",
+                (today_str,),
+            )
+            self.db.commit()
+
     def _record_branch_receipt_in_daily_inventory(self, product_id, qty_received, user_id, new_branch_qty):
         today_str = datetime.date.today().isoformat()
+        self._ensure_open_sheet_date(today_str)
+
         existing = self.db.execute(
             "SELECT * FROM daily_inventory WHERE date = ? AND product_id = ?",
             (today_str, product_id),
@@ -598,7 +611,6 @@ class SqlStore:
 
         if existing:
             new_day_rcv = max(0, int(existing['day_received']) + qty_received)
-            # Keep closing strictly aligned with actual branch_warehouse stock
             sold_val = max(0, int(existing['sold']))
             night_rcv = max(0, int(existing['night_received']))
             computed_opening = max(0, new_branch_qty - new_day_rcv - night_rcv + sold_val)
@@ -607,14 +619,27 @@ class SqlStore:
                 SET opening_stock = ?, day_received = ?, closing_stock = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
             """, (computed_opening, new_day_rcv, new_branch_qty, existing['id']))
-            return new_day_rcv + night_rcv
+        else:
+            opening = max(0, new_branch_qty - qty_received)
+            self.db.execute("""
+                INSERT INTO daily_inventory (date, product_id, opening_stock, day_received, sold, night_received, closing_stock, notes, created_by)
+                VALUES (?, ?, ?, ?, 0, 0, ?, 'Auto-logged on receipt', ?)
+            """, (today_str, product_id, opening, qty_received, new_branch_qty, user_id))
 
-        opening = max(0, new_branch_qty - qty_received)
         self.db.execute("""
-            INSERT INTO daily_inventory (date, product_id, opening_stock, day_received, sold, night_received, closing_stock, notes, created_by)
-            VALUES (?, ?, ?, ?, 0, 0, ?, 'Auto-logged on receipt', ?)
-        """, (today_str, product_id, opening, qty_received, new_branch_qty, user_id))
-        return qty_received
+            INSERT INTO open_branch_sheet (product_id, day_received, sold, sheet_date, updated_at)
+            VALUES (?, ?, 0, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(product_id) DO UPDATE SET
+                day_received = open_branch_sheet.day_received + excluded.day_received,
+                sheet_date = excluded.sheet_date,
+                updated_at = CURRENT_TIMESTAMP
+        """, (product_id, qty_received, today_str))
+
+        open_row = self.db.execute(
+            "SELECT day_received FROM open_branch_sheet WHERE product_id = ?",
+            (product_id,),
+        ).fetchone()
+        return max(0, int(open_row['day_received'])) if open_row else qty_received
 
     def confirm_transfer_receive(self, transfer_id, action, notes, staff_id, staff_name, is_ephemeral_vercel=False):
         transfer = self.db.execute(
@@ -622,7 +647,7 @@ class SqlStore:
         ).fetchone()
         if not transfer:
             msg = (
-                "Transfer dispatch record not found because Vercel temporary storage (/tmp) reset across containers. Connect MONGODB_URI in Vercel Settings."
+                "Transfer dispatch record not found because Vercel temporary storage (/tmp) reset across containers. Connect Cloud PostgreSQL (DATABASE_URL via Vercel Storage) in Vercel Settings."
                 if is_ephemeral_vercel
                 else "Transfer dispatch record not found."
             )
@@ -850,28 +875,20 @@ class SqlStore:
         return True, f"Inventory for {date_str} saved permanently to history."
 
     def get_user_dashboard_data(self, today_str):
+        self._ensure_open_sheet_date(today_str)
         all_products = self.list_products_with_stock()
-        today_inv_rows = self.db.execute(
-            "SELECT * FROM daily_inventory WHERE date = ?", (today_str,)
-        ).fetchall()
-        today_inv_map = {r['product_id']: r for r in today_inv_rows}
+        open_rows = self.db.execute("SELECT * FROM open_branch_sheet").fetchall()
+        open_map = {r['product_id']: r for r in open_rows}
 
         stock_rows = []
         total_sold_today = 0
         for p in all_products:
             actual_branch = max(0, int(p['branch_stock']))
-            inv = today_inv_map.get(p['id'])
-            if inv:
-                received_today = max(0, int(inv['day_received'])) + max(0, int(inv['night_received']))
-                sold_today = max(0, int(inv['sold']))
-                # Keep displayed opening + received - sold consistent with real branch_stock
-                opening = max(0, actual_branch - received_today + sold_today)
-                remaining = actual_branch
-            else:
-                opening = actual_branch
-                received_today = 0
-                sold_today = 0
-                remaining = actual_branch
+            open_row = open_map.get(p['id'])
+            received_today = max(0, int(open_row['day_received'])) if open_row else 0
+            sold_today = max(0, int(open_row['sold'])) if open_row else 0
+            opening = max(0, actual_branch - received_today + sold_today)
+            remaining = max(0, opening + received_today - sold_today)
 
             total_sold_today += sold_today
             stock_rows.append({
@@ -885,26 +902,66 @@ class SqlStore:
                 'sold_today': sold_today,
                 'remaining': remaining,
                 'branch_stock': actual_branch,
+                'sell_price': float(p.get('sell_price') or 0),
             })
 
         pending_transfers = self.list_transfers(limit=50, to_location='branch_warehouse', statuses=['pending'])
         categories = self.list_categories()
         return all_products, stock_rows, pending_transfers, categories, total_sold_today
 
-    def save_staff_sold(self, today_str, items, staff_id, staff_name):
-        prod_rows = {
-            r['id']: r
-            for r in self.db.execute("""
-                SELECT p.id, p.name,
-                       COALESCE(MAX(CASE WHEN sl.location = 'branch_warehouse' THEN sl.quantity END), 0) as branch_stock
-                FROM products p
-                LEFT JOIN stock_levels sl ON p.id = sl.product_id
-                WHERE p.is_active = 1
-                GROUP BY p.id, p.name
-            """).fetchall()
+    def get_closed_sheet(self, sheet_id):
+        row = self.db.execute(
+            "SELECT * FROM closed_daily_sheets WHERE id = ?", (sheet_id,)
+        ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d['created_at'] = _str_ts(d.get('created_at'))
+        try:
+            d['items'] = json.loads(d.get('items_json') or '[]')
+        except Exception:
+            d['items'] = []
+        return d
+
+    def list_closed_sheets(self, limit=200):
+        rows = self.db.execute(
+            "SELECT * FROM closed_daily_sheets ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+        results = []
+        for r in rows:
+            d = dict(r)
+            d['created_at'] = _str_ts(d.get('created_at'))
+            try:
+                d['items'] = json.loads(d.get('items_json') or '[]')
+            except Exception:
+                d['items'] = []
+            results.append(d)
+        return results
+
+    def get_latest_closed_sheet(self):
+        row = self.db.execute(
+            "SELECT * FROM closed_daily_sheets ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d['created_at'] = _str_ts(d.get('created_at'))
+        try:
+            d['items'] = json.loads(d.get('items_json') or '[]')
+        except Exception:
+            d['items'] = []
+        return d
+
+    def save_staff_sold(self, today_str, items, staff_id, staff_name, close_day=False):
+        self._ensure_open_sheet_date(today_str)
+        all_products = self.list_products_with_stock()
+        prod_rows = {p['id']: p for p in all_products}
+        open_map = {
+            r['product_id']: r
+            for r in self.db.execute("SELECT * FROM open_branch_sheet").fetchall()
         }
 
-        staged = []
+        staged_map = {}
         for item in items:
             prod_id = int(item['product_id'])
             sold = int(item.get('sold', 0))
@@ -915,23 +972,12 @@ class SqlStore:
                 return False, f"Product #{prod_id} not found.", None, 404
 
             actual_branch = max(0, int(prod_info['branch_stock'] or 0))
-            existing = self.db.execute(
-                "SELECT * FROM daily_inventory WHERE date = ? AND product_id = ?",
-                (today_str, prod_id),
-            ).fetchone()
+            open_row = open_map.get(prod_id)
+            day_rcv = max(0, int(open_row['day_received'])) if open_row else 0
+            prev_open_sold = max(0, int(open_row['sold'])) if open_row else 0
+            opening = max(0, actual_branch - day_rcv + prev_open_sold)
+            avail = opening + day_rcv
 
-            if existing:
-                day_rcv = max(0, int(existing['day_received']))
-                night_rcv = max(0, int(existing['night_received']))
-                prev_sold = max(0, int(existing['sold']))
-                opening = max(0, actual_branch - day_rcv - night_rcv + prev_sold)
-            else:
-                day_rcv = 0
-                night_rcv = 0
-                prev_sold = 0
-                opening = actual_branch
-
-            avail = opening + day_rcv + night_rcv
             if sold > avail:
                 return (
                     False,
@@ -941,22 +987,41 @@ class SqlStore:
                 )
 
             closing = avail - sold
-            delta_sold = max(0, sold - prev_sold)
-            staged.append((prod_id, opening, day_rcv, sold, night_rcv, closing, delta_sold))
+            delta_sold = sold - prev_open_sold
+            staged_map[prod_id] = (opening, day_rcv, sold, closing, delta_sold)
 
         updated_summary = []
-        for prod_id, opening, day_rcv, sold, night_rcv, closing, delta_sold in staged:
+        for prod_id, (opening, day_rcv, sold, closing, delta_sold) in staged_map.items():
+            existing_inv = self.db.execute(
+                "SELECT * FROM daily_inventory WHERE date = ? AND product_id = ?",
+                (today_str, prod_id),
+            ).fetchone()
+
+            if existing_inv:
+                cum_day_rcv = max(0, int(existing_inv['day_received']))
+                cum_night_rcv = max(0, int(existing_inv['night_received']))
+                cum_sold = max(0, int(existing_inv['sold']) + delta_sold)
+                inv_opening = max(0, closing - cum_day_rcv - cum_night_rcv + cum_sold)
+                self.db.execute("""
+                    UPDATE daily_inventory
+                    SET opening_stock = ?, sold = ?, closing_stock = ?, notes = 'Staff sales saved', updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                """, (inv_opening, cum_sold, closing, existing_inv['id']))
+            else:
+                self.db.execute("""
+                    INSERT INTO daily_inventory (date, product_id, opening_stock, day_received, sold, night_received, closing_stock, notes, created_by, updated_at)
+                    VALUES (?, ?, ?, ?, ?, 0, ?, 'Staff sales saved', ?, CURRENT_TIMESTAMP)
+                """, (today_str, prod_id, opening, day_rcv, sold, closing, staff_id))
+
             self.db.execute("""
-                INSERT INTO daily_inventory (date, product_id, opening_stock, day_received, sold, night_received, closing_stock, notes, created_by, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'Staff night closing sold', ?, CURRENT_TIMESTAMP)
-                ON CONFLICT(date, product_id) DO UPDATE SET
-                    opening_stock = excluded.opening_stock,
+                INSERT INTO open_branch_sheet (product_id, day_received, sold, sheet_date, updated_at)
+                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(product_id) DO UPDATE SET
                     day_received = excluded.day_received,
                     sold = excluded.sold,
-                    night_received = excluded.night_received,
-                    closing_stock = excluded.closing_stock,
+                    sheet_date = excluded.sheet_date,
                     updated_at = CURRENT_TIMESTAMP
-            """, (today_str, prod_id, opening, day_rcv, sold, night_rcv, closing, staff_id))
+            """, (prod_id, day_rcv, sold, today_str))
 
             self.db.execute("""
                 INSERT INTO stock_levels (product_id, location, quantity, updated_at)
@@ -971,10 +1036,115 @@ class SqlStore:
 
             updated_summary.append({'product_id': prod_id, 'sold': sold, 'remaining': closing})
 
+        if close_day:
+            sheet_items = []
+            total_opening = 0
+            total_received = 0
+            total_sold = 0
+            total_closing = 0
+            total_sell_value = 0.0
+            sold_parts = []
+
+            for p in all_products:
+                pid = p['id']
+                if pid in staged_map:
+                    op, dr, sd, cl, _ = staged_map[pid]
+                else:
+                    actual_b = max(0, int(p['branch_stock']))
+                    orow = open_map.get(pid)
+                    dr = max(0, int(orow['day_received'])) if orow else 0
+                    sd = max(0, int(orow['sold'])) if orow else 0
+                    op = max(0, actual_b - dr + sd)
+                    cl = max(0, op + dr - sd)
+                    # Guarantee a calendar history row exists for every active product on close
+                    existing_inv = self.db.execute(
+                        "SELECT id FROM daily_inventory WHERE date = ? AND product_id = ?",
+                        (today_str, pid),
+                    ).fetchone()
+                    if not existing_inv:
+                        self.db.execute("""
+                            INSERT INTO daily_inventory (date, product_id, opening_stock, day_received, sold, night_received, closing_stock, notes, created_by, updated_at)
+                            VALUES (?, ?, ?, ?, ?, 0, ?, 'Day close sheet snapshot', ?, CURRENT_TIMESTAMP)
+                        """, (today_str, pid, op, dr, sd, cl, staff_id))
+
+                sp = float(p.get('sell_price') or 0)
+                line_val = round(sd * sp, 2)
+                total_opening += op
+                total_received += dr
+                total_sold += sd
+                total_closing += cl
+                total_sell_value += line_val
+                if sd > 0 or dr > 0 or op > 0 or cl > 0:
+                    sheet_items.append({
+                        'product_id': pid,
+                        'name': p['name'],
+                        'category_name': p['category_name'],
+                        'opening_stock': op,
+                        'day_received': dr,
+                        'sold': sd,
+                        'closing_stock': cl,
+                        'sell_price': sp,
+                        'sell_value': line_val,
+                    })
+                if sd > 0:
+                    sold_parts.append(f"{p['name']}: Sold {sd} (Rem: {cl})")
+
+            if not sheet_items:
+                # Keep full product snapshot even if all stock counts are zero so sheet PDF never lacks rows
+                sheet_items = [{
+                    'product_id': p['id'],
+                    'name': p['name'],
+                    'category_name': p['category_name'],
+                    'opening_stock': 0,
+                    'day_received': 0,
+                    'sold': 0,
+                    'closing_stock': 0,
+                    'sell_price': float(p.get('sell_price') or 0),
+                    'sell_value': 0.0,
+                } for p in all_products]
+
+            sc = self.db.cursor()
+            sc.execute("""
+                INSERT INTO closed_daily_sheets
+                (sheet_date, staff_id, staff_name, total_opening, total_received, total_sold, total_closing, total_sell_value, items_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                today_str, staff_id, staff_name,
+                total_opening, total_received, total_sold, total_closing, round(total_sell_value, 2),
+                json.dumps(sheet_items),
+            ))
+            sheet_id = sc.lastrowid
+
+            # Roll over immediately so closing_stock becomes next sheet Opening Stock with Day Receive=0, Sold=0
+            self.db.execute(
+                "UPDATE open_branch_sheet SET day_received = 0, sold = 0, sheet_date = ?, updated_at = CURRENT_TIMESTAMP",
+                (today_str,),
+            )
+
+            preview = ', '.join(sold_parts[:8]) if sold_parts else f"{len(sheet_items)} item(s) checked"
+            if len(sold_parts) > 8:
+                preview += f" (+{len(sold_parts) - 8} more)"
+            alert_msg = (
+                f"DAILY SHEET CLOSED ({today_str}) by {staff_name} — "
+                f"Opening: {total_opening} | Day Recv: {total_received} | Sold: {total_sold} | Closing Total: {total_closing} "
+                f"({preview})"
+            )
+            self.create_admin_alert(staff_id, alert_msg, notif_type='daily_sheet', sheet_id=sheet_id)
+            self.db.execute(
+                "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'CLOSE_DAY_SHEET', ?)",
+                (staff_id, f"Sheet #{sheet_id}: {alert_msg}"),
+            )
+            self.db.commit()
+            return True, f"Day Sheet #{sheet_id} saved & shared with Admin! Next Opening Stock automatically set to Closing Total.", {
+                'closed': True,
+                'sheet_id': sheet_id,
+                'updated': updated_summary,
+                'total_closing': total_closing,
+            }, 200
+
         sold_parts = []
         total_sold_pcs = 0
-        for s_item in staged:
-            p_id, _, _, s_qty, _, rem_qty, _ = s_item
+        for p_id, (_, _, s_qty, rem_qty, _) in staged_map.items():
             total_sold_pcs += s_qty
             if s_qty > 0:
                 p_nm = prod_rows[p_id]['name']
@@ -1063,6 +1233,19 @@ class SqlStore:
                     WHERE id = ?
                 """, (new_opening, new_quantity, inv['id']))
 
+            open_row = self.db.execute(
+                "SELECT * FROM open_branch_sheet WHERE product_id = ?", (product_id,)
+            ).fetchone()
+            if open_row:
+                o_rcv = max(0, int(open_row['day_received']))
+                o_sold = max(0, int(open_row['sold']))
+                if new_quantity - o_rcv + o_sold < 0:
+                    o_rcv = max(0, new_quantity + o_sold)
+                    self.db.execute(
+                        "UPDATE open_branch_sheet SET day_received = ?, updated_at = CURRENT_TIMESTAMP WHERE product_id = ?",
+                        (o_rcv, product_id),
+                    )
+
         prod = self.db.execute("SELECT name FROM products WHERE id = ?", (product_id,)).fetchone()
         prod_name = prod['name'] if prod else f"ID {product_id}"
         self.db.execute(
@@ -1123,10 +1306,10 @@ class SqlStore:
         """
         trans_params = []
         if from_date:
-            trans_query += " AND DATE(st.created_at) >= ?"
+            trans_query += " AND DATE(st.created_at) >= DATE(?)"
             trans_params.append(from_date)
         if to_date:
-            trans_query += " AND DATE(st.created_at) <= ?"
+            trans_query += " AND DATE(st.created_at) <= DATE(?)"
             trans_params.append(to_date)
         if category_id:
             trans_query += " AND p.category_id = ?"
@@ -1144,10 +1327,10 @@ class SqlStore:
         """
         corr_params = []
         if from_date:
-            corr_query += " AND DATE(sc.created_at) >= ?"
+            corr_query += " AND DATE(sc.created_at) >= DATE(?)"
             corr_params.append(from_date)
         if to_date:
-            corr_query += " AND DATE(sc.created_at) <= ?"
+            corr_query += " AND DATE(sc.created_at) <= DATE(?)"
             corr_params.append(to_date)
         if category_id:
             corr_query += " AND p.category_id = ?"
@@ -1165,10 +1348,10 @@ class SqlStore:
         """
         batch_params = []
         if from_date:
-            batch_query += " AND DATE(sb.created_at) >= ?"
+            batch_query += " AND DATE(sb.created_at) >= DATE(?)"
             batch_params.append(from_date)
         if to_date:
-            batch_query += " AND DATE(sb.created_at) <= ?"
+            batch_query += " AND DATE(sb.created_at) <= DATE(?)"
             batch_params.append(to_date)
         if category_id:
             batch_query += " AND p.category_id = ?"
@@ -1209,10 +1392,10 @@ class SqlStore:
         """
         trans_params = []
         if from_date:
-            trans_query += " AND DATE(st.created_at) >= ?"
+            trans_query += " AND DATE(st.created_at) >= DATE(?)"
             trans_params.append(from_date)
         if to_date:
-            trans_query += " AND DATE(st.created_at) <= ?"
+            trans_query += " AND DATE(st.created_at) <= DATE(?)"
             trans_params.append(to_date)
         if category_id:
             trans_query += " AND p.category_id = ?"

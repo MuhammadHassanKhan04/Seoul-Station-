@@ -118,6 +118,30 @@ function updateStaffRowRemaining(row) {
     }
     updateTotalSoldKPI();
     updateTotalBranchKPI();
+    updateStaffSheetFooterTotals();
+}
+
+function updateStaffSheetFooterTotals() {
+    const fOpen = document.getElementById('sheet-foot-opening');
+    const fRecv = document.getElementById('sheet-foot-received');
+    const fSold = document.getElementById('sheet-foot-sold');
+    const fTotal = document.getElementById('sheet-foot-total');
+    if (!fOpen && !fTotal) return;
+    let sumOpen = 0, sumRecv = 0, sumSold = 0, sumTotal = 0;
+    document.querySelectorAll('.staff-stock-row').forEach(row => {
+        const op = parseInt(row.dataset.opening) || 0;
+        const rc = parseInt(row.dataset.received) || 0;
+        const sd = Math.max(0, parseInt((row.querySelector('.staff-sold-input') || {}).value) || 0);
+        const rem = Math.max(0, op + rc - sd);
+        sumOpen += op;
+        sumRecv += rc;
+        sumSold += sd;
+        sumTotal += rem;
+    });
+    if (fOpen) fOpen.textContent = sumOpen;
+    if (fRecv) fRecv.textContent = sumRecv;
+    if (fSold) fSold.textContent = sumSold;
+    if (fTotal) fTotal.textContent = sumTotal;
 }
 
 function updateTotalSoldKPI() {
@@ -143,16 +167,17 @@ function updateTotalBranchKPI() {
     kpi.textContent = total;
 }
 
-async function submitStaffSoldPayload(items, btn) {
+async function submitStaffSoldPayload(items, btn, closeDay = false) {
     if (btn) btn.disabled = true;
     try {
-        const data = await postJsonSafe('/user/sold/save', {
+        const url = closeDay ? '/user/sheet/close' : '/user/sold/save';
+        const data = await postJsonSafe(url, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
                 'X-Requested-With': 'XMLHttpRequest'
             },
-            body: JSON.stringify({ items })
+            body: JSON.stringify({ items, close_day: closeDay })
         });
         if (data.authExpired) {
             showToast(data.error, 'danger');
@@ -161,18 +186,52 @@ async function submitStaffSoldPayload(items, btn) {
         }
         if (data.ok) {
             showToast(data.message, 'success');
-            if (Array.isArray(data.updated)) {
+            if (closeDay && data.closed) {
+                // Roll closing total into next Opening Stock immediately (Day Recv=0, Sold=0)
+                let newClosingSum = 0;
+                document.querySelectorAll('.staff-stock-row').forEach(row => {
+                    const op = parseInt(row.dataset.opening) || 0;
+                    const rc = parseInt(row.dataset.received) || 0;
+                    const soldInp = row.querySelector('.staff-sold-input');
+                    const sd = Math.max(0, parseInt(soldInp ? soldInp.value : 0) || 0);
+                    const nextOpening = Math.max(0, op + rc - sd);
+                    newClosingSum += nextOpening;
+
+                    row.dataset.opening = nextOpening;
+                    row.dataset.received = 0;
+                    const openCell = row.querySelector('.staff-opening-cell');
+                    if (openCell) openCell.textContent = nextOpening;
+                    const recvCell = row.querySelector('.staff-received-cell');
+                    if (recvCell) recvCell.textContent = 0;
+                    if (soldInp) soldInp.value = 0;
+                    updateStaffRowRemaining(row);
+                });
+                const banner = document.getElementById('latest-closed-sheet-banner');
+                if (banner) {
+                    banner.classList.remove('d-none');
+                    const txt = document.getElementById('latest-closed-sheet-text');
+                    if (txt) {
+                        txt.innerHTML = `<strong>Day Sheet #${data.sheet_id} Closed &amp; Shared with Admin!</strong> Next Opening Stock set to <strong>${newClosingSum}</strong>.`;
+                    }
+                    const viewBtn = document.getElementById('latest-closed-view-btn');
+                    if (viewBtn && data.view_sheet_url) viewBtn.href = data.view_sheet_url;
+                    const pdfBtn = document.getElementById('latest-closed-pdf-btn');
+                    if (pdfBtn && data.sheet_pdf_url) pdfBtn.href = data.sheet_pdf_url;
+                }
+            } else if (Array.isArray(data.updated)) {
                 data.updated.forEach(u => {
                     const row = document.querySelector(`.staff-stock-row[data-product-id="${u.product_id}"]`);
                     if (row) updateStaffRowRemaining(row);
                 });
             }
             updateTotalBranchKPI();
+            updateTotalSoldKPI();
+            updateStaffSheetFooterTotals();
         } else {
-            showToast(data.error || 'Failed to save sold counts.', 'danger');
+            showToast(data.error || 'Failed to save sheet.', 'danger');
         }
     } catch (err) {
-        showToast('Network error saving sold counts.', 'danger');
+        showToast('Network error saving daily sheet.', 'danger');
     } finally {
         if (btn) btn.disabled = false;
     }
@@ -193,7 +252,7 @@ function saveSingleStaffSold(productId, btn) {
     submitStaffSoldPayload([{ product_id: productId, sold }], btn);
 }
 
-function saveAllStaffSold() {
+function _collectStaffSheetItems() {
     const items = [];
     for (const row of document.querySelectorAll('.staff-stock-row')) {
         const productId = parseInt(row.dataset.productId);
@@ -204,11 +263,26 @@ function saveAllStaffSold() {
         if (sold > avail) {
             const name = (row.querySelector('.product-name-cell') || {}).textContent || 'product';
             showToast(`Cannot sell ${sold} units of ${name} — only ${avail} unit(s) available at Branch!`, 'danger');
-            return;
+            return null;
         }
         items.push({ product_id: productId, sold });
     }
-    submitStaffSoldPayload(items, null);
+    return items;
+}
+
+function saveAllStaffSold() {
+    const items = _collectStaffSheetItems();
+    if (!items) return;
+    submitStaffSoldPayload(items, null, false);
+}
+
+function saveAndCloseDaySheet(btn) {
+    const items = _collectStaffSheetItems();
+    if (!items) return;
+    if (!confirm('Save & Close today\'s sheet? This shares the sheet with Admin Alerts, generates a downloadable Sheet PDF, and rolls remaining stock into tomorrow\'s Opening Stock.')) {
+        return;
+    }
+    submitStaffSoldPayload(items, btn, true);
 }
 
 function openShortAlertModal(productId, productName, remainingQty) {
@@ -330,131 +404,129 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
-    // 4. Smooth AJAX Receive / Not Received forms
-    document.querySelectorAll('.ajax-receive-form').forEach(form => {
-        form.addEventListener('submit', async function(e) {
-            e.preventDefault();
-            const tid = this.dataset.transferId;
-            const actionInput = this.querySelector('input[name="action"]');
-            const actionVal = actionInput ? actionInput.value : '';
-            if (actionVal === 'received' && !confirm('Confirm physical receipt of this shipment?')) {
+    // 4. Smooth AJAX Receive / Not Received forms (delegated so dynamically synced transfers also work with 0 reload)
+    document.addEventListener('submit', async function(e) {
+        const form = e.target.closest('.ajax-receive-form');
+        if (!form) return;
+        e.preventDefault();
+        const tid = form.dataset.transferId;
+        const actionInput = form.querySelector('input[name="action"]');
+        const actionVal = actionInput ? actionInput.value : '';
+        if (actionVal === 'received' && !confirm('Confirm physical receipt of this shipment?')) {
+            return;
+        }
+        const btn = form.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        try {
+            const actionUrl = form.getAttribute('action');
+            const data = await postJsonSafe(actionUrl, {
+                method: 'POST',
+                headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                body: new FormData(form)
+            });
+            const modalEl = form.closest('.modal');
+            if (modalEl) {
+                const m = bootstrap.Modal.getInstance(modalEl);
+                if (m) m.hide();
+            }
+            if (data.authExpired) {
+                showToast(data.error, 'danger');
+                setTimeout(() => { window.location.href = '/login'; }, 800);
                 return;
             }
-            const btn = this.querySelector('button[type="submit"]');
-            if (btn) btn.disabled = true;
-            try {
-                const actionUrl = this.getAttribute('action');
-                const data = await postJsonSafe(actionUrl, {
-                    method: 'POST',
-                    headers: { 'X-Requested-With': 'XMLHttpRequest' },
-                    body: new FormData(this)
-                });
-                // Close modal if inside one
-                const modalEl = this.closest('.modal');
-                if (modalEl) {
-                    const m = bootstrap.Modal.getInstance(modalEl);
-                    if (m) m.hide();
+            if (data.ok) {
+                showToast(data.message, 'success');
+                const r1 = document.getElementById(`receive-row-${tid}`);
+                const pastTbody = document.querySelector('#past-deliveries-table tbody');
+                if (pastTbody && r1) {
+                    const emptyPast = pastTbody.querySelector('td[colspan]');
+                    if (emptyPast) emptyPast.closest('tr').remove();
+                    const cells = r1.querySelectorAll('td');
+                    const invTxt = cells[1] ? cells[1].textContent.trim() : `TR-${tid}`;
+                    const prodTxt = cells[2] ? cells[2].textContent.trim() : '';
+                    const catHtml = cells[3] ? cells[3].innerHTML : '';
+                    const qtyTxt = cells[4] ? cells[4].textContent.trim() : (data.quantity || '');
+                    const tr = document.createElement('tr');
+                    const statusPill = data.status === 'received'
+                        ? '<span class="pill pill-success">Received</span>'
+                        : '<span class="pill pill-danger">Not Received</span>';
+                    tr.innerHTML = `<td class="small text-muted tabular-nums">Just now</td>
+                        <td class="small fw-semibold tabular-nums"></td>
+                        <td class="fw-medium"></td>
+                        <td>${catHtml}</td>
+                        <td class="text-end fw-semibold tabular-nums"></td>
+                        <td>${statusPill}</td>
+                        <td class="small text-muted">-</td>`;
+                    tr.children[1].textContent = invTxt;
+                    tr.children[2].textContent = prodTxt;
+                    tr.children[4].textContent = qtyTxt;
+                    pastTbody.prepend(tr);
+                    const pastCountEl = document.getElementById('past-deliveries-count');
+                    if (pastCountEl) {
+                        const curN = parseInt(pastCountEl.textContent) || 0;
+                        pastCountEl.textContent = `${curN + 1} records`;
+                    }
                 }
-                if (data.authExpired) {
-                    showToast(data.error, 'danger');
-                    setTimeout(() => { window.location.href = '/login'; }, 800);
-                    return;
+                if (r1) r1.remove();
+                const r2 = document.getElementById(`banner-transfer-${tid}`);
+                if (r2) r2.remove();
+                const navBadge = document.getElementById('nav-receive-badge');
+                if (navBadge) {
+                    const nxt = Math.max(0, (parseInt(navBadge.textContent) || 1) - 1);
+                    navBadge.textContent = nxt;
+                    navBadge.classList.toggle('d-none', nxt === 0);
                 }
-                if (data.ok) {
-                    showToast(data.message, 'success');
-                    const r1 = document.getElementById(`receive-row-${tid}`);
-                    const pastTbody = document.querySelector('#past-deliveries-table tbody');
-                    if (pastTbody && r1) {
-                        const emptyPast = pastTbody.querySelector('td[colspan]');
-                        if (emptyPast) emptyPast.closest('tr').remove();
-                        const cells = r1.querySelectorAll('td');
-                        const invTxt = cells[1] ? cells[1].textContent.trim() : `TR-${tid}`;
-                        const prodTxt = cells[2] ? cells[2].textContent.trim() : '';
-                        const catHtml = cells[3] ? cells[3].innerHTML : '';
-                        const qtyTxt = cells[4] ? cells[4].textContent.trim() : (data.quantity || '');
-                        const tr = document.createElement('tr');
-                        const statusPill = data.status === 'received'
-                            ? '<span class="pill pill-success">Received</span>'
-                            : '<span class="pill pill-danger">Not Received</span>';
-                        tr.innerHTML = `<td class="small text-muted tabular-nums">Just now</td>
-                            <td class="small fw-semibold tabular-nums"></td>
-                            <td class="fw-medium"></td>
-                            <td>${catHtml}</td>
-                            <td class="text-end fw-semibold tabular-nums"></td>
-                            <td>${statusPill}</td>
-                            <td class="small text-muted">-</td>`;
-                        tr.children[1].textContent = invTxt;
-                        tr.children[2].textContent = prodTxt;
-                        tr.children[4].textContent = qtyTxt;
-                        pastTbody.prepend(tr);
-                        const pastCountEl = document.getElementById('past-deliveries-count');
-                        if (pastCountEl) {
-                            const curN = parseInt(pastCountEl.textContent) || 0;
-                            pastCountEl.textContent = `${curN + 1} records`;
-                        }
-                    }
-                    if (r1) r1.remove();
-                    const r2 = document.getElementById(`banner-transfer-${tid}`);
-                    if (r2) r2.remove();
-                    // Update counters cleanly
-                    const navBadge = document.getElementById('nav-receive-badge');
-                    if (navBadge) {
-                        const nxt = Math.max(0, (parseInt(navBadge.textContent) || 1) - 1);
-                        navBadge.textContent = nxt;
-                        navBadge.classList.toggle('d-none', nxt === 0);
-                    }
-                    const btnBadge = document.getElementById('btn-receive-badge');
-                    if (btnBadge) {
-                        const nxtBtn = Math.max(0, (parseInt(btnBadge.textContent) || 1) - 1);
-                        btnBadge.textContent = nxtBtn;
-                        btnBadge.classList.toggle('d-none', nxtBtn === 0);
-                    }
-                    const kpiPending = document.getElementById('kpi-pending-count');
-                    if (kpiPending) {
-                        kpiPending.textContent = Math.max(0, (parseInt(kpiPending.textContent) || 1) - 1);
-                    }
-                    const bannerCnt = document.getElementById('pending-banner-count');
-                    if (bannerCnt) {
-                        const nxtB = Math.max(0, (parseInt(bannerCnt.textContent) || 1) - 1);
-                        bannerCnt.textContent = nxtB;
-                        if (nxtB === 0) {
-                            const bnr = document.getElementById('pending-deliveries-banner');
-                            if (bnr) bnr.remove();
-                        }
-                    }
-                    const pendingPageBadge = document.getElementById('pending-page-badge');
-                    const pendingTbody = document.querySelector('#pending-receive-table tbody');
-                    if (pendingTbody) {
-                        const rem = pendingTbody.querySelectorAll('tr[id^="receive-row-"]').length;
-                        if (pendingPageBadge) {
-                            pendingPageBadge.textContent = rem > 0 ? `${rem} awaiting confirmation` : '0 pending';
-                            pendingPageBadge.className = rem > 0 ? 'pill pill-blue' : 'pill pill-neutral';
-                        }
-                        if (rem === 0) {
-                            pendingTbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-muted">No pending deliveries from Main Warehouse.</td></tr>';
-                        }
-                    }
-                    if (data.status === 'received' && data.product_id) {
-                        const staffRow = document.querySelector(`.staff-stock-row[data-product-id="${data.product_id}"]`);
-                        if (staffRow) {
-                            const newRcv = (data.day_received !== undefined)
-                                ? data.day_received
-                                : ((parseInt(staffRow.dataset.received) || 0) + (parseInt(data.quantity) || 0));
-                            staffRow.dataset.received = newRcv;
-                            const rcvCell = staffRow.querySelector('.staff-received-cell');
-                            if (rcvCell) rcvCell.textContent = newRcv;
-                            updateStaffRowRemaining(staffRow);
-                        }
-                    }
-                } else {
-                    showToast(data.error || 'Action failed.', 'danger');
+                const btnBadge = document.getElementById('btn-receive-badge');
+                if (btnBadge) {
+                    const nxtBtn = Math.max(0, (parseInt(btnBadge.textContent) || 1) - 1);
+                    btnBadge.textContent = nxtBtn;
+                    btnBadge.classList.toggle('d-none', nxtBtn === 0);
                 }
-            } catch (err) {
-                showToast('Connection error confirming receipt. Please check your connection and try again.', 'danger');
-            } finally {
-                if (btn) btn.disabled = false;
+                const kpiPending = document.getElementById('kpi-pending-count');
+                if (kpiPending) {
+                    kpiPending.textContent = Math.max(0, (parseInt(kpiPending.textContent) || 1) - 1);
+                }
+                const bannerCnt = document.getElementById('pending-banner-count');
+                if (bannerCnt) {
+                    const nxtB = Math.max(0, (parseInt(bannerCnt.textContent) || 1) - 1);
+                    bannerCnt.textContent = nxtB;
+                    if (nxtB === 0) {
+                        const bnr = document.getElementById('pending-deliveries-banner');
+                        if (bnr) bnr.remove();
+                    }
+                }
+                const pendingPageBadge = document.getElementById('pending-page-badge');
+                const pendingTbody = document.querySelector('#pending-receive-table tbody');
+                if (pendingTbody) {
+                    const rem = pendingTbody.querySelectorAll('tr[id^="receive-row-"]').length;
+                    if (pendingPageBadge) {
+                        pendingPageBadge.textContent = rem > 0 ? `${rem} awaiting confirmation` : '0 pending';
+                        pendingPageBadge.className = rem > 0 ? 'pill pill-blue' : 'pill pill-neutral';
+                    }
+                    if (rem === 0) {
+                        pendingTbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-muted">No pending deliveries from Main Warehouse.</td></tr>';
+                    }
+                }
+                if (data.status === 'received' && data.product_id) {
+                    const staffRow = document.querySelector(`.staff-stock-row[data-product-id="${data.product_id}"]`);
+                    if (staffRow) {
+                        const newRcv = (data.day_received !== undefined)
+                            ? data.day_received
+                            : ((parseInt(staffRow.dataset.received) || 0) + (parseInt(data.quantity) || 0));
+                        staffRow.dataset.received = newRcv;
+                        const rcvCell = staffRow.querySelector('.staff-received-cell');
+                        if (rcvCell) rcvCell.textContent = newRcv;
+                        updateStaffRowRemaining(staffRow);
+                    }
+                }
+            } else {
+                showToast(data.error || 'Action failed.', 'danger');
             }
-        });
+        } catch (err) {
+            showToast('Connection error confirming receipt. Please check your connection and try again.', 'danger');
+        } finally {
+            if (btn) btn.disabled = false;
+        }
     });
 
     // 4b. Smooth AJAX Add Stock to Main Warehouse (Products page)
@@ -956,36 +1028,133 @@ document.addEventListener('DOMContentLoaded', function() {
     setupTableSearch('table-search-input', 'searchable-table');
     setupCategoryFilter('filter-pills', 'filterable-item');
 
-    // 10. Cross-browser real-time auto-refresh & sync polling
+    // 10. Zero-Reload Real-Time In-Place Sync Polling
     const userRole = document.body.dataset.userRole;
     if (userRole === 'admin' || userRole === 'user' || userRole === 'dispatcher') {
         let baselineTransferId = null;
         let baselineNotifId = null;
         let baselineActivityId = null;
-        let pendingAutoRefresh = false;
 
-        function isBusyEditingOrModal() {
-            if (document.querySelector('.modal.show')) return true;
-            const ae = document.activeElement;
-            if (ae && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName)) return true;
-            return false;
+        async function syncAdminDashboardInPlace() {
+            const kpiMain = document.getElementById('kpi-main-stock');
+            if (!kpiMain) return;
+            try {
+                const res = await fetch('/api/dashboard-summary', { cache: 'no-store' });
+                if (!res.ok) return;
+                const d = await res.json();
+                kpiMain.textContent = d.total_main_units;
+                const kpiBranch = document.getElementById('kpi-branch-stock');
+                if (kpiBranch) kpiBranch.textContent = d.total_branch_units;
+                const kpiTotal = document.getElementById('kpi-total-units');
+                if (kpiTotal) kpiTotal.textContent = d.total_units;
+                const kpiLow = document.getElementById('kpi-low-stock');
+                if (kpiLow) kpiLow.textContent = d.low_stock_count;
+                const kpiExp = document.getElementById('kpi-expiring-stock');
+                if (kpiExp) kpiExp.textContent = d.expiring_count;
+                const kpiPend = document.getElementById('kpi-pending-receipts');
+                if (kpiPend) kpiPend.textContent = d.pending_transfers_count;
+            } catch (e) {}
         }
 
-        function tryAutoRefreshNow() {
-            if (Date.now() - (window.__ssLastMutationAt || 0) <= 3000) return;
-            if (!isBusyEditingOrModal()) {
-                window.location.reload();
-            } else {
-                pendingAutoRefresh = true;
-            }
+        async function syncAdminProductsInPlace() {
+            const rows = document.querySelectorAll('[data-product-row]');
+            if (!rows.length) return;
+            try {
+                const res = await fetch('/api/stock-data', { cache: 'no-store' });
+                if (!res.ok) return;
+                const list = await res.json();
+                if (!Array.isArray(list)) return;
+                const byId = new Map(list.map(p => [String(p.id), p]));
+                rows.forEach(row => {
+                    const fresh = byId.get(row.dataset.productRow);
+                    if (!fresh) return;
+                    const mc = row.querySelector('.main-stock-cell');
+                    if (mc) mc.textContent = fresh.main_stock;
+                });
+            } catch (e) {}
         }
 
-        document.addEventListener('focusout', () => {
-            if (pendingAutoRefresh) setTimeout(tryAutoRefreshNow, 250);
-        });
-        document.addEventListener('hidden.bs.modal', () => {
-            if (pendingAutoRefresh) setTimeout(tryAutoRefreshNow, 150);
-        });
+        async function syncTransfersTableInPlace() {
+            const tbody = document.querySelector('#dispatch-history-table tbody');
+            if (!tbody) return;
+            try {
+                const res = await fetch('/api/transfers', { cache: 'no-store' });
+                if (!res.ok) return;
+                const list = await res.json();
+                if (!Array.isArray(list)) return;
+                const hasFeedbackCol = document.querySelectorAll('#dispatch-history-table thead th').length === 7;
+                if (!list.length) return;
+                tbody.innerHTML = '';
+                list.forEach(t => {
+                    const tr = document.createElement('tr');
+                    const invNum = t.invoice_number || `TR-${t.id}`;
+                    const ts = (t.created_at || '').slice(0, 16);
+                    let statusHtml = '<span class="pill pill-warning">Pending</span>';
+                    if (t.status === 'received') {
+                        statusHtml = `<span class="pill pill-success">Received</span><div class="small text-muted mt-1">${t.receiver_name || ''}</div>`;
+                    } else if (t.status === 'not_received') {
+                        statusHtml = '<span class="pill pill-danger">Not Received</span>';
+                    }
+                    tr.innerHTML = hasFeedbackCol
+                        ? `<td class="small text-muted tabular-nums"><div>${ts}</div><div>${t.creator_name || ''}</div></td>
+                           <td class="small fw-semibold tabular-nums">${invNum}</td>
+                           <td><div class="fw-medium">${t.product_name || ''}</div><div class="small text-muted">${t.category_name || ''}</div></td>
+                           <td class="text-end fw-semibold tabular-nums">${t.quantity}</td>
+                           <td>${statusHtml}</td>
+                           <td class="small ${t.status === 'not_received' ? 'text-danger fw-medium' : 'text-muted'}">${t.notes || '-'}</td>
+                           <td class="text-end"><a href="/invoice/transfer/${t.id}" class="btn btn-sm btn-outline-secondary py-0 px-2">View</a></td>`
+                        : `<td class="small text-muted tabular-nums"><div>${ts}</div><div>${t.creator_name || ''}</div></td>
+                           <td class="small fw-semibold tabular-nums">${invNum}</td>
+                           <td><div class="fw-medium">${t.product_name || ''}</div><div class="small text-muted">${t.category_name || ''}</div></td>
+                           <td class="text-end fw-semibold tabular-nums">${t.quantity}</td>
+                           <td>${statusHtml}</td>
+                           <td class="text-end"><a href="/invoice/transfer/${t.id}" class="btn btn-sm btn-outline-secondary py-0 px-2">View</a></td>`;
+                    tbody.appendChild(tr);
+                });
+            } catch (e) {}
+        }
+
+        async function syncPendingDeliveriesInPlace() {
+            const pendingTbody = document.querySelector('#pending-receive-table tbody');
+            if (!pendingTbody) return;
+            try {
+                const res = await fetch('/api/pending-transfers', { cache: 'no-store' });
+                if (!res.ok) return;
+                const list = await res.json();
+                if (!Array.isArray(list)) return;
+                const badge = document.getElementById('pending-page-badge');
+                if (badge) {
+                    badge.textContent = list.length > 0 ? `${list.length} awaiting confirmation` : '0 pending';
+                    badge.className = list.length > 0 ? 'pill pill-blue' : 'pill pill-neutral';
+                }
+                if (!list.length) {
+                    pendingTbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-muted">No pending deliveries from Main Warehouse.</td></tr>';
+                    return;
+                }
+                // Only add missing rows cleanly so active modals aren't torn down mid-typing
+                const emptyRow = pendingTbody.querySelector('td[colspan]');
+                if (emptyRow) emptyRow.closest('tr').remove();
+                list.forEach(t => {
+                    if (document.getElementById(`receive-row-${t.id}`)) return;
+                    const tr = document.createElement('tr');
+                    tr.id = `receive-row-${t.id}`;
+                    const invNum = t.invoice_number || `TR-${t.id}`;
+                    tr.innerHTML = `<td class="small text-muted tabular-nums">${(t.created_at || '').slice(0, 16)}</td>
+                        <td class="small fw-semibold tabular-nums">${invNum}</td>
+                        <td class="fw-medium">${t.product_name || ''}</td>
+                        <td><span class="pill pill-neutral">${t.category_name || ''}</span></td>
+                        <td class="text-end fw-semibold tabular-nums">${t.quantity}</td>
+                        <td class="small text-muted">${t.notes || '-'}</td>
+                        <td class="text-end">
+                            <form method="POST" action="/user/receive/${t.id}" class="ajax-receive-form d-inline" data-transfer-id="${t.id}">
+                                <input type="hidden" name="action" value="received">
+                                <button type="submit" class="btn btn-sm btn-primary py-1 px-2">Received</button>
+                            </form>
+                        </td>`;
+                    pendingTbody.prepend(tr);
+                });
+            } catch (e) {}
+        }
 
         async function pollLiveStatus() {
             if (document.hidden) return;
@@ -1007,6 +1176,8 @@ document.addEventListener('DOMContentLoaded', function() {
                         btnBadge.textContent = data.pending_count;
                         btnBadge.classList.toggle('d-none', data.pending_count === 0);
                     }
+                    const kpiPend = document.getElementById('kpi-pending-count');
+                    if (kpiPend) kpiPend.textContent = data.pending_count;
                 } else if (data.role === 'admin') {
                     const badge = document.getElementById('nav-alerts-badge');
                     if (badge) {
@@ -1022,6 +1193,8 @@ document.addEventListener('DOMContentLoaded', function() {
                     if (typeof refreshTransferStockFromServer === 'function') {
                         refreshTransferStockFromServer();
                     }
+                    syncPendingDeliveriesInPlace();
+                    syncTransfersTableInPlace();
                     if (data.role === 'user') {
                         showToast('New shipment dispatched from Main Warehouse!', 'warning');
                     }
@@ -1033,7 +1206,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     } else if (data.latest_notif_id > baselineNotifId) {
                         baselineNotifId = data.latest_notif_id;
                         if (Date.now() - (window.__ssLastMutationAt || 0) > 3000) {
-                            showToast('New user activity alert received!', 'warning');
+                            showToast('New user alert or daily sheet received!', 'warning');
                         }
                     }
                 }
@@ -1043,12 +1216,15 @@ document.addEventListener('DOMContentLoaded', function() {
                     baselineActivityId = actId;
                 } else if (actId > baselineActivityId) {
                     baselineActivityId = actId;
-                    tryAutoRefreshNow();
+                    syncAdminDashboardInPlace();
+                    syncAdminProductsInPlace();
+                    syncTransfersTableInPlace();
+                    syncPendingDeliveriesInPlace();
                 }
             } catch (e) {}
         }
 
         pollLiveStatus();
-        setInterval(pollLiveStatus, 2500);
+        setInterval(pollLiveStatus, 3000);
     }
 });

@@ -86,6 +86,11 @@
         </button>
     </li>
     <li class="nav-item">
+        <button class="nav-link" id="sheets-tab" data-bs-toggle="tab" data-bs-target="#sheets-pane" type="button">
+            Closed Sheets ({{ closed_sheets|length }})
+        </button>
+    </li>
+    <li class="nav-item">
         <button class="nav-link" id="activity-tab" data-bs-toggle="tab" data-bs-target="#activity-pane" type="button">
             User Activity ({{ activity_records|length }})
         </button>
@@ -197,7 +202,6 @@
                                 <th>Invoice #</th>
                                 <th>Product</th>
                                 <th class="text-end">Qty</th>
-                                <th class="text-end">Cost</th>
                                 <th class="text-end">Sell Val</th>
                                 <th>Status</th>
                                 <th class="text-end">Invoice</th>
@@ -210,7 +214,6 @@
                                 <td class="small fw-semibold tabular-nums">{{ t.invoice_number or ('TR-' ~ t.id) }}</td>
                                 <td class="fw-medium">{{ t.product_name }}</td>
                                 <td class="text-end fw-semibold tabular-nums">{{ t.quantity }}</td>
-                                <td class="text-end tabular-nums text-muted">{{ "%.2f"|format(t.quantity * (t.unit_purchase_price or 0)) }}</td>
                                 <td class="text-end tabular-nums text-muted">{{ "%.2f"|format(t.quantity * (t.unit_sell_price or 0)) }}</td>
                                 <td>
                                     {% if t.status == 'pending' %}
@@ -227,7 +230,7 @@
                             </tr>
                             {% else %}
                             <tr>
-                                <td colspan="8" class="text-center py-4 text-muted">No transfer records found.</td>
+                                <td colspan="7" class="text-center py-4 text-muted">No transfer records found.</td>
                             </tr>
                             {% endfor %}
                         </tbody>
@@ -251,7 +254,7 @@
                                 <th class="text-end">Added</th>
                                 <th class="text-end">Left</th>
                                 <th>Expiry</th>
-                                <th class="text-end">Cost/pc</th>
+                                <th class="text-end">Sell/pc</th>
                                 <th class="text-end">Invoice</th>
                             </tr>
                         </thead>
@@ -264,7 +267,7 @@
                                 <td class="text-end tabular-nums">{{ b.quantity_added }}</td>
                                 <td class="text-end tabular-nums fw-semibold">{{ b.remaining_quantity }}</td>
                                 <td class="small tabular-nums">{{ b.expiry_date }}</td>
-                                <td class="text-end tabular-nums">{{ "%.2f"|format(b.purchase_price or 0) }}</td>
+                                <td class="text-end tabular-nums">{{ "%.2f"|format(b.sell_price or 0) }}</td>
                                 <td class="text-end">
                                     <a href="{{ url_for('view_invoice', inv_type='batch', record_id=b.id) }}" class="btn btn-sm btn-outline-secondary py-0 px-2">View</a>
                                 </td>
@@ -332,7 +335,54 @@
         </div>
     </div>
 
-    <!-- Tab 5: Complete User Activity Log -->
+    <!-- Tab 5: Closed Day Sheets -->
+    <div class="tab-pane fade" id="sheets-pane">
+        <div class="card">
+            <div class="card-body p-0">
+                <div class="table-responsive" style="max-height: 560px;">
+                    <table class="table table-hover mb-0">
+                        <thead>
+                            <tr>
+                                <th>Sheet #</th>
+                                <th>Date</th>
+                                <th>Staff</th>
+                                <th class="text-end">Opening</th>
+                                <th class="text-end">Day Recv</th>
+                                <th class="text-end">Sold</th>
+                                <th class="text-end">Closing Total</th>
+                                <th class="text-end">Sell Val</th>
+                                <th class="text-end">Sheet</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for sh in closed_sheets %}
+                            <tr>
+                                <td class="fw-semibold tabular-nums">#{{ sh.id }}</td>
+                                <td class="tabular-nums">{{ sh.sheet_date }}</td>
+                                <td class="fw-medium">{{ sh.staff_name }}</td>
+                                <td class="text-end tabular-nums">{{ sh.total_opening }}</td>
+                                <td class="text-end tabular-nums" style="color: var(--ss-blue);">{{ sh.total_received }}</td>
+                                <td class="text-end tabular-nums text-danger">{{ sh.total_sold }}</td>
+                                <td class="text-end tabular-nums fw-bold">{{ sh.total_closing }}</td>
+                                <td class="text-end tabular-nums">{{ "%.2f"|format(sh.total_sell_value or 0) }}</td>
+                                <td class="text-end text-nowrap">
+                                    <a href="{{ url_for('view_closed_sheet', sheet_id=sh.id) }}" class="btn btn-sm btn-outline-secondary py-0 px-2">View</a>
+                                    <a href="{{ url_for('download_closed_sheet_pdf', sheet_id=sh.id, download=1) }}" class="btn btn-sm btn-primary py-0 px-2">PDF</a>
+                                </td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="9" class="text-center py-4 text-muted">No closed daily sheets yet.</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Tab 6: Complete User Activity Log -->
     <div class="tab-pane fade" id="activity-pane">
         <div class="card">
             <div class="card-header d-flex justify-content-between align-items-center">

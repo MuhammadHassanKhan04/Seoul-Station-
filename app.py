@@ -1,7 +1,7 @@
 """
 Seoul Station Stock Management System - Main Flask Application
 Inventory, dispatch, pricing, expiry tracking, invoices, PDF/email reports, and role-based workflows.
-Supports MongoDB (MONGODB_URI), PostgreSQL (DATABASE_URL), and SQLite via unified Store abstraction.
+Supports Cloud PostgreSQL (DATABASE_URL) and local SQLite via unified Store abstraction.
 """
 
 import os
@@ -33,10 +33,7 @@ def get_db():
 def get_store():
     if 'store' not in g:
         database.ensure_db_ready()
-        if database.USE_MONGO:
-            g.store = database.get_store()
-        else:
-            g.store = database.get_store(get_db())
+        g.store = database.get_store(get_db())
     return g.store
 
 
@@ -44,7 +41,7 @@ def get_store():
 def close_db(e=None):
     g.pop('store', None)
     db = g.pop('db', None)
-    if db is not None and not database.USE_MONGO:
+    if db is not None:
         db.close()
 
 
@@ -101,10 +98,8 @@ def load_global_state():
 
 @app.context_processor
 def inject_globals():
-    if database.USE_MONGO:
-        active_db_label = 'MongoDB Atlas (Synced)'
-    elif database.USE_POSTGRES:
-        active_db_label = 'PostgreSQL (Synced)'
+    if database.USE_POSTGRES:
+        active_db_label = 'Cloud PostgreSQL (Synced)'
     elif database.IS_VERCEL:
         active_db_label = 'Vercel /tmp (Temporary)'
     else:
@@ -630,6 +625,7 @@ def admin_history():
         from_date, to_date, category_id
     )
     activity_records = store.list_activity_log(limit=1000)
+    closed_sheets = store.list_closed_sheets(limit=200)
     smtp_cfg = store.get_smtp_config()
 
     return render_template(
@@ -641,6 +637,7 @@ def admin_history():
         batch_records=batch_records,
         short_items=short_items,
         activity_records=activity_records,
+        closed_sheets=closed_sheets,
         from_date=from_date,
         to_date=to_date,
         selected_category=category_id,
@@ -862,7 +859,7 @@ def email_invoice_pdf(inv_type, record_id):
     try:
         pdf_utils.send_pdf_email(
             to_email,
-            f"Seoul Station Invoice {payload['invoice_number']}",
+            f"Invoice {payload['invoice_number']} - {payload['title']}",
             f"Please find attached {payload['title']} ({payload['invoice_number']}).",
             pdf_bytes,
             f"{payload['invoice_number']}.pdf",
@@ -895,6 +892,8 @@ def admin_notifications():
     dismissed_expiring_batches = [b for b in expiring_batches if b['is_alert_dismissed'] == 1]
     unread_count = len(unread_notifications) + len(unread_expiring_batches)
 
+    closed_sheets = store.list_closed_sheets(limit=200)
+
     return render_template(
         'admin/notifications.html',
         notifications=notifications,
@@ -904,6 +903,7 @@ def admin_notifications():
         unread_expiring_batches=unread_expiring_batches,
         dismissed_expiring_batches=dismissed_expiring_batches,
         activity_logs=activity_logs,
+        closed_sheets=closed_sheets,
         unread_count=unread_count,
     )
 
@@ -1023,7 +1023,9 @@ def user_dashboard():
         return redirect(url_for('dispatcher_dashboard'))
 
     today_str = datetime.date.today().isoformat()
-    all_products, stock_rows, pending_transfers, categories, total_sold_today = get_store().get_user_dashboard_data(today_str)
+    store = get_store()
+    all_products, stock_rows, pending_transfers, categories, total_sold_today = store.get_user_dashboard_data(today_str)
+    latest_closed_sheet = store.get_latest_closed_sheet()
 
     low_stock_items = [p for p in all_products if p['branch_stock'] <= p['low_stock_threshold']]
     total_branch_stock = sum(p['branch_stock'] for p in all_products)
@@ -1048,6 +1050,7 @@ def user_dashboard():
         total_sold_today=total_sold_today,
         pending_transfers=pending_transfers,
         category_stats=category_stats,
+        latest_closed_sheet=latest_closed_sheet,
         today_str=today_str,
     )
 
@@ -1055,7 +1058,7 @@ def user_dashboard():
 @app.route('/user/sold/save', methods=['POST'])
 @login_required
 def user_save_sold():
-    """Staff saves ONLY Sold units for today; Opening, Received, and Remaining auto-calculate & save cleanly."""
+    """Staff saves Sold units or closes full Day Sheet (auto carry-over to next day Opening + Admin alert)."""
     if session.get('user_role') != 'user':
         return jsonify({'ok': False, 'error': 'Staff only'}), 403
 
@@ -1063,29 +1066,116 @@ def user_save_sold():
     payload = request.get_json(silent=True)
     if payload and 'items' in payload:
         items = payload['items']
+        close_day = bool(payload.get('close_day'))
     else:
         raw = request.form.get('sold_json', '[]')
+        close_day = request.form.get('close_day') == '1'
         try:
             items = json.loads(raw)
         except Exception:
             items = []
 
-    if not items:
+    if not items and not close_day:
         msg = "No sold entries submitted."
         if is_ajax():
             return jsonify({'ok': False, 'error': msg}), 400
         flash(msg, "warning")
         return redirect(url_for('user_dashboard'))
 
-    ok, msg, updated_summary, status = get_store().save_staff_sold(
-        today_str, items, session['user_id'], session.get('user_name', 'Staff')
+    ok, msg, extra, status = get_store().save_staff_sold(
+        today_str, items, session['user_id'], session.get('user_name', 'Staff'), close_day=close_day
     )
     if is_ajax():
         if ok:
-            return jsonify({'ok': True, 'message': msg, 'updated': updated_summary}), status
+            if isinstance(extra, dict) and extra.get('closed'):
+                sid = extra['sheet_id']
+                return jsonify({
+                    'ok': True,
+                    'message': msg,
+                    'closed': True,
+                    'sheet_id': sid,
+                    'sheet_pdf_url': url_for('download_closed_sheet_pdf', sheet_id=sid, download=1),
+                    'view_sheet_url': url_for('view_closed_sheet', sheet_id=sid),
+                    'updated': extra.get('updated', []),
+                }), status
+            return jsonify({'ok': True, 'message': msg, 'updated': extra}), status
         return jsonify({'ok': False, 'error': msg}), status
     flash(msg, "success" if ok else "danger")
     return redirect(url_for('user_dashboard'))
+
+
+@app.route('/user/sheet/close', methods=['POST'])
+@login_required
+def user_close_day_sheet():
+    """Explicit Day Close endpoint: snapshots closed sheet, shares with Admin alerts, rolls Closing into Opening."""
+    if session.get('user_role') != 'user':
+        return jsonify({'ok': False, 'error': 'Staff only'}), 403
+    today_str = datetime.date.today().isoformat()
+    payload = request.get_json(silent=True) or {}
+    items = payload.get('items', [])
+    ok, msg, extra, status = get_store().save_staff_sold(
+        today_str, items, session['user_id'], session.get('user_name', 'Staff'), close_day=True
+    )
+    if is_ajax():
+        if ok:
+            sid = extra['sheet_id']
+            return jsonify({
+                'ok': True,
+                'message': msg,
+                'closed': True,
+                'sheet_id': sid,
+                'sheet_pdf_url': url_for('download_closed_sheet_pdf', sheet_id=sid, download=1),
+                'view_sheet_url': url_for('view_closed_sheet', sheet_id=sid),
+                'updated': extra.get('updated', []),
+            }), status
+        return jsonify({'ok': False, 'error': msg}), status
+    flash(msg, "success" if ok else "danger")
+    return redirect(url_for('user_dashboard'))
+
+
+@app.route('/user/sheet/pdf')
+@login_required
+def download_current_sheet_pdf():
+    """Downloads the active Branch Daily Stock & Sales Sheet PDF with all numbers."""
+    today_str = datetime.date.today().isoformat()
+    _, stock_rows, _, _, _ = get_store().get_user_dashboard_data(today_str)
+    pdf_bytes = pdf_utils.build_daily_sheet_pdf(
+        today_str, session.get('user_name', 'Branch Staff'), stock_rows, sheet_id=None
+    )
+    disp = 'inline' if request.args.get('view', type=int) else 'attachment'
+    return Response(
+        pdf_bytes,
+        mimetype='application/pdf',
+        headers={'Content-Disposition': f'{disp}; filename=branch_sheet_{today_str}.pdf'},
+    )
+
+
+@app.route('/sheet/<int:sheet_id>')
+@login_required
+def view_closed_sheet(sheet_id):
+    sheet = get_store().get_closed_sheet(sheet_id)
+    if not sheet:
+        flash("Daily sheet not found.", "danger")
+        return redirect(url_for('dashboard'))
+    return render_template('sheet_view.html', sheet=sheet)
+
+
+@app.route('/sheet/pdf/<int:sheet_id>')
+@login_required
+def download_closed_sheet_pdf(sheet_id):
+    sheet = get_store().get_closed_sheet(sheet_id)
+    if not sheet:
+        flash("Daily sheet not found.", "danger")
+        return redirect(url_for('dashboard'))
+    pdf_bytes = pdf_utils.build_daily_sheet_pdf(
+        sheet['sheet_date'], sheet['staff_name'], sheet['items'], sheet_id=sheet['id']
+    )
+    disp = 'attachment' if request.args.get('download', type=int) else 'inline'
+    return Response(
+        pdf_bytes,
+        mimetype='application/pdf',
+        headers={'Content-Disposition': f"{disp}; filename=daily_sheet_{sheet['id']}_{sheet['sheet_date']}.pdf"},
+    )
 
 
 @app.route('/user/short-alert/<int:product_id>', methods=['POST'])
@@ -1163,24 +1253,61 @@ def user_history():
 
     categories = store.list_categories()
     inventory_records, transfer_records = store.query_user_history(from_date, to_date, category_id)
+    closed_sheets = store.list_closed_sheets(limit=50)
 
     return render_template(
         'user/history.html',
         categories=categories,
         inventory_records=inventory_records,
         transfer_records=transfer_records,
+        closed_sheets=closed_sheets,
         from_date=from_date,
         to_date=to_date,
         selected_category=category_id,
     )
 
 
-# --- REST API for real-time stock and alerts ---
+# --- REST API for real-time stock, transfers, dashboard & alerts ---
 @app.route('/api/stock-data')
 @login_required
 def api_stock_data():
     products = get_store().list_products_with_stock()
     return jsonify([dict(p) for p in products])
+
+
+@app.route('/api/pending-transfers')
+@login_required
+def api_pending_transfers():
+    rows = get_store().list_transfers(limit=100, to_location='branch_warehouse', statuses=['pending'])
+    return jsonify([dict(r) for r in rows])
+
+
+@app.route('/api/transfers')
+@dispatcher_or_admin_required
+def api_transfers():
+    rows = get_store().list_transfers(limit=50)
+    return jsonify([dict(r) for r in rows])
+
+
+@app.route('/api/dashboard-summary')
+@admin_required
+def api_dashboard_summary():
+    store = get_store()
+    all_products = store.list_products_with_stock()
+    total_main = sum(p['main_stock'] for p in all_products)
+    total_branch = sum(p['branch_stock'] for p in all_products)
+    low_cnt = sum(1 for p in all_products if p['branch_stock'] <= p['low_stock_threshold'])
+    exp_cnt = len(store.get_expiring_batches(days=14, only_undismissed=False))
+    pend_cnt = store.get_pending_transfer_count()
+    return jsonify({
+        'total_products': len(all_products),
+        'total_main_units': total_main,
+        'total_branch_units': total_branch,
+        'total_units': total_main + total_branch,
+        'low_stock_count': low_cnt,
+        'expiring_count': exp_cnt,
+        'pending_transfers_count': pend_cnt,
+    })
 
 
 @app.route('/api/live-status')
@@ -1193,7 +1320,7 @@ def api_live_status():
 @app.errorhandler(500)
 def handle_server_error(err):
     db = g.get('db')
-    if db is not None and not database.USE_MONGO:
+    if db is not None:
         try:
             db.rollback()
         except Exception:
@@ -1213,7 +1340,7 @@ if __name__ == '__main__':
     print("=" * 60)
     database.init_db()
     database.seed_data()
-    print(f"Backend: {'MongoDB' if database.USE_MONGO else ('PostgreSQL' if database.USE_POSTGRES else 'SQLite')}")
+    print(f"Backend: {'Cloud PostgreSQL' if database.USE_POSTGRES else 'Local SQLite'}")
     print("Server running on http://127.0.0.1:5000")
     print("Default Admin Login: admin@seoulstation.com | Password: admin123")
     print("=" * 60)

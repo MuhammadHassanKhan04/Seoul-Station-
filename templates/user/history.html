@@ -49,6 +49,11 @@
             Delivery Receipts ({{ transfer_records|length }})
         </button>
     </li>
+    <li class="nav-item">
+        <button class="nav-link" id="user-sheets-tab" data-bs-toggle="tab" data-bs-target="#user-sheets-pane" type="button">
+            Closed Day Sheets ({{ closed_sheets|length }})
+        </button>
+    </li>
 </ul>
 
 <div class="tab-content" id="userHistoryTabContent">
@@ -135,6 +140,50 @@
                             {% else %}
                             <tr>
                                 <td colspan="7" class="text-center py-4 text-muted">No delivery records found.</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="tab-pane fade" id="user-sheets-pane">
+        <div class="card">
+            <div class="card-body p-0">
+                <div class="table-responsive" style="max-height: 550px;">
+                    <table class="table table-hover mb-0">
+                        <thead>
+                            <tr>
+                                <th>Sheet #</th>
+                                <th>Date</th>
+                                <th>Submitted By</th>
+                                <th class="text-end">Opening</th>
+                                <th class="text-end">Day Recv</th>
+                                <th class="text-end">Sold</th>
+                                <th class="text-end">Total</th>
+                                <th class="text-end">Download</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for sh in closed_sheets %}
+                            <tr>
+                                <td class="fw-semibold tabular-nums">#{{ sh.id }}</td>
+                                <td class="tabular-nums">{{ sh.sheet_date }}</td>
+                                <td>{{ sh.staff_name }}</td>
+                                <td class="text-end tabular-nums">{{ sh.total_opening }}</td>
+                                <td class="text-end tabular-nums" style="color: var(--ss-blue);">{{ sh.total_received }}</td>
+                                <td class="text-end tabular-nums text-danger">{{ sh.total_sold }}</td>
+                                <td class="text-end tabular-nums fw-bold">{{ sh.total_closing }}</td>
+                                <td class="text-end text-nowrap">
+                                    <a href="{{ url_for('view_closed_sheet', sheet_id=sh.id) }}" class="btn btn-sm btn-outline-secondary py-0 px-2">View</a>
+                                    <a href="{{ url_for('download_closed_sheet_pdf', sheet_id=sh.id, download=1) }}" class="btn btn-sm btn-primary py-0 px-2">Sheet PDF</a>
+                                </td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="8" class="text-center py-4 text-muted">No closed daily sheets yet. Use "Save &amp; Close Day Sheet" on the dashboard at day end.</td>
                             </tr>
                             {% endfor %}
                         </tbody>

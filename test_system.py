@@ -1,23 +1,29 @@
 """
-Comprehensive Automated System Test Suite for Seoul Station
-Runs every route, stock math invariant, negative-stock guard, PDF/CSV export,
-invoice workflow, dispatcher isolation, and admin alert test against BOTH:
-  1. SQLite Backend (SqlStore)
-  2. MongoDB Backend (MongoStore via mongomock)
+Comprehensive Automated System Test Suite
+Runs every route, stock math invariant, negative-stock guard, PDF exports,
+invoice rules (no Seoul Station / no purchase price), Day Close rollover,
+live-sync APIs, dispatcher isolation, and admin alerts against SQLite/PostgreSQL SqlStore.
 """
 
 import os
 os.environ['SEOUL_STATION_TEST_MODE'] = '1'
 
+import re
+import zlib
 import json
 import datetime
 import traceback
 from unittest.mock import patch
-import mongomock
 
 import app as ss_app
 import database
-import mongo_store
+
+
+def _pdf_text(pdf_bytes):
+    return b''.join(
+        zlib.decompress(m.group(1))
+        for m in re.finditer(rb'stream\r?\n(.*?)\r?\nendstream', pdf_bytes, re.S)
+    ).decode('latin-1', 'replace')
 
 
 def assert_true(cond, msg):
@@ -45,32 +51,21 @@ def run_backend_suite(backend_label):
 
     def _cleanup_test_records():
         database.reset_all_stock()
-        if database.USE_MONGO:
-            mdb = mongo_store.get_mongo_db()
-            for p in list(mdb.products.find({'name': created_product_name})):
-                mdb.stock_levels.delete_many({'product_id': p['id']})
-                mdb.notifications.delete_many({'product_id': p['id']})
-            mdb.products.delete_many({'name': created_product_name})
-            for em in created_user_emails:
-                for u in list(mdb.users.find({'email': em})):
-                    mdb.notifications.delete_many({'from_user': u['id']})
-                mdb.users.delete_many({'email': em})
-            mdb.app_settings.delete_many({'setting_key': {'$in': ['smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass', 'smtp_from']}})
-        else:
-            db = database.get_db()
-            p_ids = [r['id'] for r in db.execute("SELECT id FROM products WHERE name = ?", (created_product_name,)).fetchall()]
-            for pid in p_ids:
-                db.execute("DELETE FROM stock_levels WHERE product_id = ?", (pid,))
-                db.execute("DELETE FROM notifications WHERE product_id = ?", (pid,))
-            db.execute("DELETE FROM products WHERE name = ?", (created_product_name,))
-            for em in created_user_emails:
-                u_ids = [r['id'] for r in db.execute("SELECT id FROM users WHERE LOWER(email) = ?", (em,)).fetchall()]
-                for uid in u_ids:
-                    db.execute("DELETE FROM notifications WHERE from_user = ?", (uid,))
-                db.execute("DELETE FROM users WHERE LOWER(email) = ?", (em,))
-            db.execute("DELETE FROM app_settings WHERE setting_key IN ('smtp_host','smtp_port','smtp_user','smtp_pass','smtp_from')")
-            db.commit()
-            db.close()
+        db = database.get_db()
+        p_ids = [r['id'] for r in db.execute("SELECT id FROM products WHERE name = ?", (created_product_name,)).fetchall()]
+        for pid in p_ids:
+            db.execute("DELETE FROM stock_levels WHERE product_id = ?", (pid,))
+            db.execute("DELETE FROM open_branch_sheet WHERE product_id = ?", (pid,))
+            db.execute("DELETE FROM notifications WHERE product_id = ?", (pid,))
+        db.execute("DELETE FROM products WHERE name = ?", (created_product_name,))
+        for em in created_user_emails:
+            u_ids = [r['id'] for r in db.execute("SELECT id FROM users WHERE LOWER(email) = ?", (em,)).fetchall()]
+            for uid in u_ids:
+                db.execute("DELETE FROM notifications WHERE from_user = ?", (uid,))
+            db.execute("DELETE FROM users WHERE LOWER(email) = ?", (em,))
+        db.execute("DELETE FROM app_settings WHERE setting_key IN ('smtp_host','smtp_port','smtp_user','smtp_pass','smtp_from')")
+        db.commit()
+        db.close()
 
     _cleanup_test_records()
 
@@ -199,10 +194,19 @@ def run_backend_suite(backend_label):
         assert_true(r_adm_tr.status_code == 200 and r_adm_tr.get_json()['data']['remaining_main'] == 30, "Admin transfer remaining_main != 30")
         tr2_id = r_adm_tr.get_json()['data']['transfer_id']
 
-        # TR Invoice HTML + PDF
-        assert_true(disp_client.get(f'/invoice/transfer/{tr1_id}').status_code == 200, "Dispatcher cannot view transfer invoice HTML")
+        # TR Invoice HTML + PDF (must have NO Seoul Station and NO Purchase Price)
+        r_tr_inv_html = disp_client.get(f'/invoice/transfer/{tr1_id}')
+        assert_true(r_tr_inv_html.status_code == 200, "Dispatcher cannot view transfer invoice HTML")
+        inv_main = r_tr_inv_html.get_data(as_text=True).split('<main', 1)[1].split('</main>', 1)[0]
+        assert_true('Seoul Station' not in inv_main and 'Purchase' not in inv_main and 'Total Cost' not in inv_main, "Transfer invoice HTML leaked Seoul Station or Purchase price!")
+        assert_true('Sell/pc' in inv_main and 'Total Sell Value' in inv_main, "Transfer invoice HTML missing Sell valuation")
+
         r_tr_pdf = disp_client.get(f'/invoice/transfer/{tr1_id}/pdf')
         assert_true(r_tr_pdf.status_code == 200 and r_tr_pdf.data.startswith(b'%PDF'), "Dispatcher transfer invoice PDF invalid")
+        tr_pdf_txt = _pdf_text(r_tr_pdf.data)
+        assert_true('SEOUL STATION' not in tr_pdf_txt and 'Seoul Station' not in tr_pdf_txt, "Transfer invoice PDF leaked Seoul Station name!")
+        assert_true('Purchase' not in tr_pdf_txt and 'Total Cost' not in tr_pdf_txt, "Transfer invoice PDF leaked Purchase Price!")
+        assert_true('Sell/pc' in tr_pdf_txt and 'Total Sell Value' in tr_pdf_txt, "Transfer invoice PDF missing Sell totals")
 
         print(f"[{backend_label}] 5. Staff Workflow (Receive, Double-Click Guard, Negative-Sold Guard, Correction Sync, Short Alert)...")
         rs_login = login(staff_client, 'test_staff@seoulstation.com', 'staff123')
@@ -287,11 +291,39 @@ def run_backend_suite(backend_label):
         assert_true(staff_client.get('/user/receive').status_code == 200, "Staff receive failed")
         assert_true(staff_client.get('/user/history').status_code == 200, "Staff history failed")
 
-        print(f"[{backend_label}] 6. Admin Alerts (Sold Details + Activity Feed), History, PDF-Only Exports & Email PDF...")
+        # Day Close workflow -> snapshots sheet, alerts Admin, enables PDF download, rolls Opening=37
+        r_close = staff_client.post(
+            '/user/sheet/close',
+            data=json.dumps({'items': [{'product_id': prod_id, 'sold': 15}]}),
+            content_type='application/json',
+            headers={'X-Requested-With': 'XMLHttpRequest'},
+        )
+        close_json = r_close.get_json()
+        assert_true(r_close.status_code == 200 and close_json['ok'] and close_json['closed'] and close_json['sheet_id'], f"Day Close failed: {close_json}")
+        sheet_id = close_json['sheet_id']
+
+        # After Day Close, active sheet must immediately show Opening=37, Day Recv=0, Sold=0
+        rs_dash_after = staff_client.get('/user/dashboard')
+        dash_after_html = rs_dash_after.get_data(as_text=True)
+        assert_true(f'data-product-id="{prod_id}"' in dash_after_html, "Product missing after day close")
+        assert_true('Last Closed Sheet' in dash_after_html and f'/sheet/pdf/{sheet_id}' in dash_after_html, "Closed sheet download banner missing")
+
+        # Download current sheet PDF & closed sheet PDF with numbers & NO Purchase Price
+        for sp_url in ['/user/sheet/pdf', f'/sheet/pdf/{sheet_id}']:
+            r_sp = staff_client.get(sp_url)
+            assert_true(r_sp.status_code == 200 and r_sp.mimetype == 'application/pdf' and r_sp.data.startswith(b'%PDF'), f"Sheet PDF {sp_url} failed")
+            sp_txt = _pdf_text(r_sp.data)
+            assert_true('GRAND TOTAL' in sp_txt and '37' in sp_txt, f"Sheet PDF {sp_url} missing stock numbers!")
+            assert_true('Purchase' not in sp_txt and 'Buy/pc' not in sp_txt, f"Sheet PDF {sp_url} leaked Purchase Price!")
+
+        assert_true(staff_client.get(f'/sheet/{sheet_id}').status_code == 200, "Closed sheet view failed")
+
+        print(f"[{backend_label}] 6. Admin Alerts (Shared Sheet + Sold Details + Activity Feed), History, PDF-Only Exports & Email PDF...")
         r_notifs = admin_client.get('/admin/notifications')
         notifs_html = r_notifs.get_data(as_text=True)
         assert_true(r_notifs.status_code == 200 and '37 units' in notifs_html and 'SHORTAGE ALERT' in notifs_html, "Admin alert missing 37 units short alert")
         assert_true('Sold 15 (Rem: 37)' in notifs_html and 'SALES REPORT' in notifs_html, "Admin alert missing per-item sold count details!")
+        assert_true('DAILY SHEET CLOSED' in notifs_html and f'/sheet/{sheet_id}' in notifs_html and f'/sheet/pdf/{sheet_id}' in notifs_html, "Admin alert missing shared Daily Sheet links!")
         assert_true(created_product_name in notifs_html, "Admin notifications missing test product expiry alert")
 
         r_read_all = admin_client.post('/admin/notifications/read-all', headers={'X-Requested-With': 'XMLHttpRequest'})
@@ -319,6 +351,9 @@ def run_backend_suite(backend_label):
 
         r_staff_pdf = staff_client.get('/stock/pdf')
         assert_true(r_staff_pdf.status_code == 200 and r_staff_pdf.mimetype == 'application/pdf' and r_staff_pdf.data.startswith(b'%PDF'), "Shared /stock/pdf failed for branch staff")
+        prod_pdf_txt = _pdf_text(r_staff_pdf.data)
+        assert_true('50' in prod_pdf_txt and '37' in prod_pdf_txt and '87' in prod_pdf_txt, "Stock PDF missing Main/Branch/Total numbers!")
+        assert_true('Buy/pc' not in prod_pdf_txt and 'Cost Value' not in prod_pdf_txt and 'Purchase' not in prod_pdf_txt, "Stock PDF leaked Purchase Price!")
 
         r_smtp = admin_client.post('/admin/settings/email', data={
             'smtp_host': 'smtp.example.com',
@@ -364,6 +399,9 @@ def run_backend_suite(backend_label):
         r_sdata = admin_client.get('/api/stock-data')
         sdata_list = r_sdata.get_json()
         assert_true(r_sdata.status_code == 200 and any(p['name'] == created_product_name and p['branch_stock'] == 37 for p in sdata_list), "Stock data JSON mismatch")
+        assert_true(admin_client.get('/api/dashboard-summary').get_json()['total_branch_units'] == 37, "Dashboard summary API mismatch")
+        assert_true(admin_client.get('/api/transfers').status_code == 200, "Transfers JSON API failed")
+        assert_true(staff_client.get('/api/pending-transfers').status_code == 200, "Pending transfers JSON API failed")
 
         with ss_app.app.app_context():
             staff_user = database.get_store().get_user_by_email('test_staff@seoulstation.com')
@@ -388,26 +426,11 @@ def run_backend_suite(backend_label):
 
 
 def run_all_tests():
-    # 1. Test SQLite backend
-    orig_use_mongo = database.USE_MONGO
-    orig_use_external = database.USE_EXTERNAL_DB
     try:
-        database.USE_MONGO = False
         database.USE_EXTERNAL_DB = database.USE_POSTGRES
         run_backend_suite("SQLite (SqlStore)")
-
-        # 2. Test MongoDB backend (using mongomock)
-        mock_client = mongomock.MongoClient()
-        mongo_store.set_custom_client(mock_client, 'test_seoul_station')
-        database.USE_MONGO = True
-        database.USE_EXTERNAL_DB = True
-        run_backend_suite("MongoDB (MongoStore)")
-
-        print("\nALL SQLITE + MONGODB SYSTEM TESTS PASSED 100%!")
+        print("\nALL SQLITE SYSTEM TESTS PASSED 100%!")
     finally:
-        mongo_store.set_custom_client(None)
-        database.USE_MONGO = orig_use_mongo
-        database.USE_EXTERNAL_DB = orig_use_external
         database._SCHEMA_READY = False
 
 

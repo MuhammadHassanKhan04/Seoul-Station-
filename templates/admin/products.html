@@ -92,17 +92,17 @@
                             <span class="text-muted">-</span>
                             {% endif %}
                         </td>
-                        <td class="text-end">
-                            <div class="d-inline-flex gap-1">
-                                <button class="btn btn-sm btn-primary py-1 px-2"
+                        <td class="text-end text-nowrap">
+                            <div class="d-inline-flex gap-1 text-nowrap">
+                                <button class="btn btn-sm btn-primary py-1 px-2 text-nowrap"
                                         onclick="openAddStockFor({{ p.id }}, {{ p.purchase_price or 0 }}, {{ p.sell_price or 0 }})"
                                         data-bs-toggle="modal"
                                         data-bs-target="#addStockModal">
                                     + Stock
                                 </button>
-                                <button class="btn btn-sm btn-outline-secondary py-1 px-2" data-bs-toggle="modal" data-bs-target="#editProductModal{{ p.id }}">Edit</button>
+                                <button class="btn btn-sm btn-outline-secondary py-1 px-2 text-nowrap" data-bs-toggle="modal" data-bs-target="#editProductModal{{ p.id }}">Edit</button>
                                 <form method="POST" action="{{ url_for('admin_product_delete', product_id=p.id) }}" onsubmit="return confirm('Archive {{ p.name }}? History will be preserved.');">
-                                    <button type="submit" class="btn btn-sm btn-outline-danger py-1 px-2">Archive</button>
+                                    <button type="submit" class="btn btn-sm btn-outline-danger py-1 px-2 text-nowrap">Archive</button>
                                 </form>
                             </div>
 
@@ -180,7 +180,7 @@
                         <th class="text-end">Added</th>
                         <th class="text-end">Remaining</th>
                         <th>Expiry</th>
-                        <th class="text-end">Purchase/pc</th>
+                        <th class="text-end">Sell/pc</th>
                         <th class="text-end">Invoice</th>
                     </tr>
                 </thead>
@@ -193,7 +193,7 @@
                         <td class="text-end tabular-nums">{{ b.quantity_added }}</td>
                         <td class="text-end tabular-nums fw-semibold">{{ b.remaining_quantity }}</td>
                         <td class="small tabular-nums">{{ b.expiry_date }}</td>
-                        <td class="text-end tabular-nums">{{ "%.2f"|format(b.purchase_price or 0) }}</td>
+                        <td class="text-end tabular-nums">{{ "%.2f"|format(b.sell_price or 0) }}</td>
                         <td class="text-end">
                             <a href="{{ url_for('view_invoice', inv_type='batch', record_id=b.id) }}" class="btn btn-sm btn-outline-secondary py-0 px-2">Invoice</a>
                         </td>

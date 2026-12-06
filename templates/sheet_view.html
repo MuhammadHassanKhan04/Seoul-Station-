@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+
+{% block title %}Daily Sheet #{{ sheet.id }}{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4 d-print-none">
+    <div>
+        <h1 class="page-title">Daily Branch Sheet #{{ sheet.id }}</h1>
+        <p class="page-subtitle">Date: {{ sheet.sheet_date }} &middot; Closed by {{ sheet.staff_name }} &middot; {{ sheet.created_at[:16] }}</p>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        <button onclick="window.print()" class="btn btn-outline-secondary">Print</button>
+        <a href="{{ url_for('download_closed_sheet_pdf', sheet_id=sheet.id) }}" target="_blank" class="btn btn-outline-secondary">Open Sheet PDF</a>
+        <a href="{{ url_for('download_closed_sheet_pdf', sheet_id=sheet.id, download=1) }}" class="btn btn-primary">Download Sheet PDF</a>
+    </div>
+</div>
+
+<!-- Sheet Totals KPI Summary -->
+<div class="row g-3 mb-4">
+    <div class="col-6 col-md-2">
+        <div class="card kpi-card">
+            <div class="kpi-label">Opening</div>
+            <div class="kpi-value fs-4">{{ sheet.total_opening }}</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-2">
+        <div class="card kpi-card">
+            <div class="kpi-label">Day Receive</div>
+            <div class="kpi-value fs-4" style="color: var(--ss-blue);">{{ sheet.total_received }}</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-2">
+        <div class="card kpi-card">
+            <div class="kpi-label">Sold</div>
+            <div class="kpi-value fs-4 text-danger">{{ sheet.total_sold }}</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card kpi-card">
+            <div class="kpi-label">Total (Closing)</div>
+            <div class="kpi-value fs-4">{{ sheet.total_closing }}</div>
+        </div>
+    </div>
+    <div class="col-12 col-md-3">
+        <div class="card kpi-card">
+            <div class="kpi-label">Total Sell Value</div>
+            <div class="kpi-value fs-4 text-success">{{ "%.2f"|format(sheet.total_sell_value or 0) }}</div>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span>Submitted Items Breakdown ({{ sheet['items']|length }} rows)</span>
+        <span class="small text-muted">Closing stock carried forward into Next Opening Stock</span>
+    </div>
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table table-hover mb-0">
+                <thead>
+                    <tr>
+                        <th>#</th>
+                        <th>Product Name</th>
+                        <th>Category</th>
+                        <th class="text-end">Opening Stock</th>
+                        <th class="text-end">Day Receive</th>
+                        <th class="text-end">Sold</th>
+                        <th class="text-end">Total</th>
+                        <th class="text-end">Sell/pc</th>
+                        <th class="text-end">Sell Value</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for it in sheet['items'] %}
+                    <tr>
+                        <td class="text-muted tabular-nums">{{ loop.index }}</td>
+                        <td class="fw-medium">{{ it.name }}</td>
+                        <td><span class="pill pill-neutral">{{ it.category_name }}</span></td>
+                        <td class="text-end tabular-nums">{{ it.opening_stock }}</td>
+                        <td class="text-end tabular-nums fw-semibold" style="color: var(--ss-blue);">{{ it.day_received }}</td>
+                        <td class="text-end tabular-nums text-danger fw-semibold">{{ it.sold }}</td>
+                        <td class="text-end tabular-nums fw-bold">{{ it.closing_stock }}</td>
+                        <td class="text-end tabular-nums text-muted">{{ "%.2f"|format(it.sell_price or 0) }}</td>
+                        <td class="text-end tabular-nums fw-semibold">{{ "%.2f"|format(it.sell_value or 0) }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+                <tfoot class="table-light fw-bold">
+                    <tr>
+                        <td></td>
+                        <td>GRAND TOTAL</td>
+                        <td>{{ sheet['items']|length }} items</td>
+                        <td class="text-end tabular-nums">{{ sheet.total_opening }}</td>
+                        <td class="text-end tabular-nums">{{ sheet.total_received }}</td>
+                        <td class="text-end tabular-nums text-danger">{{ sheet.total_sold }}</td>
+                        <td class="text-end tabular-nums">{{ sheet.total_closing }}</td>
+                        <td class="text-end">-</td>
+                        <td class="text-end tabular-nums">{{ "%.2f"|format(sheet.total_sell_value or 0) }}</td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}

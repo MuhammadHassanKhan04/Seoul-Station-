@@ -8,10 +8,11 @@
         <h1 class="page-title">Daily &amp; Night Inventory</h1>
         <p class="page-subtitle">Closing = Opening + Day Received &minus; Sold + Night Received. Closing stock carries over to tomorrow.</p>
     </div>
-    <div class="d-flex gap-2 align-items-center">
+    <div class="d-flex flex-wrap gap-2 align-items-center">
         <form method="GET" action="{{ url_for('admin_inventory') }}">
             <input type="date" name="date" class="form-control form-control-sm" value="{{ selected_date }}" onchange="this.form.submit()">
         </form>
+        <a href="{{ url_for('admin_export_pdf', dataset='inventory', from_date=selected_date, to_date=selected_date) }}" class="btn btn-outline-secondary">Download Sheet PDF</a>
         <button type="button" class="btn btn-primary" onclick="saveDailyInventory('daily-inv-form')">Save Inventory</button>
     </div>
 </div>

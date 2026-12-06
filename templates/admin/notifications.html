@@ -34,6 +34,12 @@
         </button>
     </li>
     <li class="nav-item" role="presentation">
+        <button class="nav-link" id="tab-sheets" data-bs-toggle="tab" data-bs-target="#shared-sheets-pane" type="button" role="tab">
+            Shared Day Sheets
+            <span class="pill pill-neutral ms-1">{{ closed_sheets|length }}</span>
+        </button>
+    </li>
+    <li class="nav-item" role="presentation">
         <button class="nav-link" id="tab-activity" data-bs-toggle="tab" data-bs-target="#activity-feed-pane" type="button" role="tab">
             User Activity Log
             <span class="pill pill-neutral ms-1">{{ activity_logs|length }}</span>
@@ -108,6 +114,8 @@
                                     <span class="pill pill-danger">Shortage Alert</span>
                                     {% elif 'NOT received' in n.message %}
                                     <span class="pill pill-danger">Missing / Issue</span>
+                                    {% elif n.notif_type == 'daily_sheet' %}
+                                    <span class="pill pill-success">Daily Sheet Closed</span>
                                     {% elif n.notif_type == 'dispatch' %}
                                     <span class="pill pill-blue">Dispatch</span>
                                     {% elif n.notif_type == 'sales' %}
@@ -123,6 +131,10 @@
                                     From {{ n.sender_name or 'System' }}
                                     {% if n.transfer_id %}
                                     &middot; Transfer #{{ n.transfer_id }} ({{ n.product_name }} &times; {{ n.quantity }})
+                                    {% endif %}
+                                    {% if n.sheet_id %}
+                                    &middot; <a href="{{ url_for('view_closed_sheet', sheet_id=n.sheet_id) }}" class="fw-semibold">View Sheet #{{ n.sheet_id }}</a>
+                                    &middot; <a href="{{ url_for('download_closed_sheet_pdf', sheet_id=n.sheet_id, download=1) }}" class="fw-semibold">Download Sheet PDF</a>
                                     {% endif %}
                                     &middot; <span class="tabular-nums">{{ n.created_at[:16] }}</span>
                                 </div>
@@ -149,8 +161,9 @@
                 <span>All Saved Alerts History (Never Deleted)</span>
                 <div class="d-flex flex-wrap gap-2">
                     <input type="text" id="saved-alerts-search" class="form-control form-control-sm" style="width: 240px;" placeholder="Search message, product, user, date...">
-                    <select id="saved-alerts-type" class="form-select form-select-sm" style="width: 150px;">
+                    <select id="saved-alerts-type" class="form-select form-select-sm" style="width: 170px;">
                         <option value="">All Types</option>
+                        <option value="daily_sheet">Daily Sheet Closed</option>
                         <option value="sales">Sales Saved</option>
                         <option value="shortage">Shortage Alert</option>
                         <option value="delivery">Delivery</option>
@@ -179,6 +192,8 @@
                                     <span class="pill pill-danger">Shortage Alert</span>
                                     {% elif 'NOT received' in n.message %}
                                     <span class="pill pill-danger">Missing / Issue</span>
+                                    {% elif n.notif_type == 'daily_sheet' %}
+                                    <span class="pill pill-success">Daily Sheet Closed</span>
                                     {% elif n.notif_type == 'dispatch' %}
                                     <span class="pill pill-blue">Dispatch</span>
                                     {% elif n.notif_type == 'sales' %}
@@ -194,6 +209,10 @@
                                     From {{ n.sender_name or 'System' }}
                                     {% if n.transfer_id %}
                                     &middot; Transfer #{{ n.transfer_id }} ({{ n.product_name }} &times; {{ n.quantity }})
+                                    {% endif %}
+                                    {% if n.sheet_id %}
+                                    &middot; <a href="{{ url_for('view_closed_sheet', sheet_id=n.sheet_id) }}" class="fw-semibold">View Sheet #{{ n.sheet_id }}</a>
+                                    &middot; <a href="{{ url_for('download_closed_sheet_pdf', sheet_id=n.sheet_id, download=1) }}" class="fw-semibold">Download Sheet PDF</a>
                                     {% endif %}
                                     &middot; <span class="tabular-nums">{{ n.created_at[:16] }}</span>
                                 </div>
@@ -240,7 +259,58 @@
         {% endif %}
     </div>
 
-    <!-- Tab 3: Complete User Activity Audit Feed -->
+    <!-- Tab 3: Shared Closed Daily Sheets -->
+    <div class="tab-pane fade" id="shared-sheets-pane" role="tabpanel">
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span>Daily Branch Sheets Shared by Staff</span>
+                <span class="pill pill-neutral">{{ closed_sheets|length }} saved sheets</span>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive" style="max-height: 520px;">
+                    <table class="table table-hover mb-0">
+                        <thead>
+                            <tr>
+                                <th>Sheet #</th>
+                                <th>Date</th>
+                                <th>Submitted By</th>
+                                <th class="text-end">Opening</th>
+                                <th class="text-end">Day Recv</th>
+                                <th class="text-end">Sold</th>
+                                <th class="text-end">Closing Total</th>
+                                <th class="text-end">Sell Value</th>
+                                <th class="text-end">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for sh in closed_sheets %}
+                            <tr>
+                                <td class="fw-semibold tabular-nums">#{{ sh.id }}</td>
+                                <td class="tabular-nums">{{ sh.sheet_date }}</td>
+                                <td class="fw-medium">{{ sh.staff_name }}</td>
+                                <td class="text-end tabular-nums">{{ sh.total_opening }}</td>
+                                <td class="text-end tabular-nums" style="color: var(--ss-blue);">{{ sh.total_received }}</td>
+                                <td class="text-end tabular-nums text-danger">{{ sh.total_sold }}</td>
+                                <td class="text-end tabular-nums fw-bold">{{ sh.total_closing }}</td>
+                                <td class="text-end tabular-nums">{{ "%.2f"|format(sh.total_sell_value or 0) }}</td>
+                                <td class="text-end text-nowrap">
+                                    <a href="{{ url_for('view_closed_sheet', sheet_id=sh.id) }}" class="btn btn-sm btn-outline-secondary py-0 px-2">View</a>
+                                    <a href="{{ url_for('download_closed_sheet_pdf', sheet_id=sh.id, download=1) }}" class="btn btn-sm btn-primary py-0 px-2">Sheet PDF</a>
+                                </td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="9" class="text-center py-4 text-muted">No daily sheets closed yet.</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Tab 4: Complete User Activity Audit Feed -->
     <div class="tab-pane fade" id="activity-feed-pane" role="tabpanel">
         <div class="card">
             <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">

@@ -1,7 +1,6 @@
 """
 Seoul Station Stock Management System - Database Module
-Supports shared MongoDB (MONGODB_URI / MONGO_URL), PostgreSQL (DATABASE_URL / POSTGRES_URL),
-and automatic SQLite fallback for local usage.
+Supports shared Cloud PostgreSQL (DATABASE_URL / POSTGRES_URL) and local SQLite fallback.
 """
 
 import sqlite3
@@ -39,42 +38,8 @@ if os.environ.get('SEOUL_STATION_TEST_MODE') != '1':
     _load_dotenv()
 
 
-def _resolve_mongo_url():
-    """Finds MongoDB connection string across standard and Vercel Marketplace env var names."""
-    candidates = [
-        'MONGODB_URI',
-        'MONGO_URI',
-        'MONGO_URL',
-        'MONGODB_URL',
-        'MONGODB_CONNECTION_STRING',
-    ]
-    raw = ''
-    for key in candidates:
-        val = os.environ.get(key, '').strip().strip('"').strip("'").strip()
-        if val.startswith(('mongodb://', 'mongodb+srv://')):
-            raw = val
-            break
-
-    if not raw:
-        # Also accept DATABASE_URL if a MongoDB URI was pasted there on Vercel
-        db_val = os.environ.get('DATABASE_URL', '').strip().strip('"').strip("'").strip()
-        if db_val.startswith(('mongodb://', 'mongodb+srv://')):
-            raw = db_val
-
-    if not raw:
-        for key, val in sorted(os.environ.items()):
-            cleaned = val.strip().strip('"').strip("'").strip()
-            if (key.endswith('_MONGODB_URI') or key.endswith('_MONGO_URI') or key.endswith('_MONGO_URL')) and cleaned:
-                raw = cleaned
-                break
-
-    if raw.startswith(('mongodb://', 'mongodb+srv://')):
-        return raw
-    return ''
-
-
 def _resolve_database_url():
-    """Finds PostgreSQL URL across standard and Vercel Marketplace env var names."""
+    """Finds PostgreSQL URL across standard and Vercel Storage/Marketplace env var names."""
     candidates = [
         'DATABASE_URL',
         'POSTGRES_URL',
@@ -103,7 +68,7 @@ def _resolve_database_url():
         raw = raw.replace('postgres://', 'postgresql://', 1)
 
     if not raw.startswith('postgresql://'):
-        return raw
+        return ''
 
     parsed = urlparse(raw)
     if parsed.query:
@@ -115,11 +80,9 @@ def _resolve_database_url():
     return raw
 
 
-MONGODB_URI = _resolve_mongo_url()
-USE_MONGO = bool(MONGODB_URI)
 DATABASE_URL = _resolve_database_url()
-USE_POSTGRES = (not USE_MONGO) and DATABASE_URL.startswith('postgresql://')
-USE_EXTERNAL_DB = USE_MONGO or USE_POSTGRES
+USE_POSTGRES = DATABASE_URL.startswith('postgresql://')
+USE_EXTERNAL_DB = USE_POSTGRES
 IS_VERCEL = bool(os.environ.get('VERCEL') or os.environ.get('VERCEL_ENV'))
 
 SQLITE_DB_PATH = (
@@ -128,12 +91,7 @@ SQLITE_DB_PATH = (
     else os.path.join(os.path.dirname(os.path.abspath(__file__)), 'seoul_station.db')
 )
 
-if USE_MONGO:
-    DB_PATH = MONGODB_URI
-elif USE_POSTGRES:
-    DB_PATH = DATABASE_URL
-else:
-    DB_PATH = SQLITE_DB_PATH
+DB_PATH = DATABASE_URL if USE_POSTGRES else SQLITE_DB_PATH
 
 SEED_CATEGORIES = [
     ('Ramen', 1),
@@ -264,28 +222,26 @@ class PgConnectionWrapper:
 
 
 def get_db():
-    """Returns raw SQL connection (for SQLite/PostgreSQL). In MongoDB mode, returns active Mongo database wrapper."""
-    if USE_MONGO:
-        import mongo_store
-        return mongo_store.get_mongo_db()
-
+    """Returns SQL connection for Cloud PostgreSQL or local SQLite."""
     if USE_POSTGRES:
         import psycopg2
-        conn = psycopg2.connect(DATABASE_URL)
+        conn = psycopg2.connect(DATABASE_URL, connect_timeout=10)
         return PgConnectionWrapper(conn)
 
-    conn = sqlite3.connect(SQLITE_DB_PATH, timeout=10)
+    conn = sqlite3.connect(SQLITE_DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("PRAGMA foreign_keys = ON")
+    if not IS_VERCEL:
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+        except sqlite3.Error:
+            pass
     return conn
 
 
 def get_store(conn=None):
-    """Returns unified repository store for active database backend (MongoDB, PostgreSQL, or SQLite)."""
-    if USE_MONGO:
-        import mongo_store
-        return mongo_store.MongoStore()
+    """Returns unified repository store for active database backend (PostgreSQL or SQLite)."""
     import sql_store
     return sql_store.SqlStore(conn or get_db())
 
@@ -294,12 +250,7 @@ _SCHEMA_READY = False
 
 
 def ensure_schema_updates():
-    """Safely migrates existing SQLite/PostgreSQL/MongoDB databases without losing any data."""
-    if USE_MONGO:
-        import mongo_store
-        mongo_store.ensure_indexes()
-        return
-
+    """Safely migrates existing SQLite/PostgreSQL databases without losing any data."""
     conn = get_db()
     if USE_POSTGRES:
         conn.execute("""CREATE TABLE IF NOT EXISTS stock_batches (
@@ -320,6 +271,26 @@ def ensure_schema_updates():
             setting_key TEXT PRIMARY KEY,
             setting_value TEXT
         )""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS open_branch_sheet (
+            product_id INTEGER PRIMARY KEY REFERENCES products(id),
+            day_received INTEGER NOT NULL DEFAULT 0,
+            sold INTEGER NOT NULL DEFAULT 0,
+            sheet_date TEXT,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS closed_daily_sheets (
+            id SERIAL PRIMARY KEY,
+            sheet_date TEXT NOT NULL,
+            staff_id INTEGER NOT NULL REFERENCES users(id),
+            staff_name TEXT NOT NULL,
+            total_opening INTEGER NOT NULL DEFAULT 0,
+            total_received INTEGER NOT NULL DEFAULT 0,
+            total_sold INTEGER NOT NULL DEFAULT 0,
+            total_closing INTEGER NOT NULL DEFAULT 0,
+            total_sell_value DOUBLE PRECISION NOT NULL DEFAULT 0,
+            items_json TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )""")
         conn.execute("ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check")
         conn.execute("ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'dispatcher', 'user'))")
         conn.execute("ALTER TABLE notifications ALTER COLUMN transfer_id DROP NOT NULL")
@@ -334,6 +305,7 @@ def ensure_schema_updates():
             "ALTER TABLE stock_batches ADD COLUMN IF NOT EXISTS invoice_number TEXT",
             "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS notif_type TEXT NOT NULL DEFAULT 'general'",
             "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS product_id INTEGER",
+            "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS sheet_id INTEGER",
         ]
         for stmt in pg_alters:
             conn.execute(stmt)
@@ -361,6 +333,28 @@ def ensure_schema_updates():
         setting_key TEXT PRIMARY KEY,
         setting_value TEXT
     )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS open_branch_sheet (
+        product_id INTEGER PRIMARY KEY,
+        day_received INTEGER NOT NULL DEFAULT 0,
+        sold INTEGER NOT NULL DEFAULT 0,
+        sheet_date TEXT,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (product_id) REFERENCES products(id)
+    )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS closed_daily_sheets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sheet_date TEXT NOT NULL,
+        staff_id INTEGER NOT NULL,
+        staff_name TEXT NOT NULL,
+        total_opening INTEGER NOT NULL DEFAULT 0,
+        total_received INTEGER NOT NULL DEFAULT 0,
+        total_sold INTEGER NOT NULL DEFAULT 0,
+        total_closing INTEGER NOT NULL DEFAULT 0,
+        total_sell_value REAL NOT NULL DEFAULT 0,
+        items_json TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (staff_id) REFERENCES users(id)
+    )""")
 
     def _has_col(table, col):
         cols = [r['name'] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
@@ -377,6 +371,7 @@ def ensure_schema_updates():
         ("stock_batches", "invoice_number", "TEXT"),
         ("notifications", "notif_type", "TEXT NOT NULL DEFAULT 'general'"),
         ("notifications", "product_id", "INTEGER"),
+        ("notifications", "sheet_id", "INTEGER"),
     ]
     for tbl, col, definition in sqlite_alters:
         if not _has_col(tbl, col):
@@ -418,6 +413,7 @@ def ensure_schema_updates():
                 is_read INTEGER NOT NULL DEFAULT 0,
                 notif_type TEXT NOT NULL DEFAULT 'general',
                 product_id INTEGER,
+                sheet_id INTEGER,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (transfer_id) REFERENCES stock_transfers(id),
                 FOREIGN KEY (from_user) REFERENCES users(id)
@@ -439,13 +435,6 @@ def ensure_db_ready():
     """Initializes schema/indexes and seeds data if missing."""
     global _SCHEMA_READY
     if _SCHEMA_READY:
-        return
-
-    if USE_MONGO:
-        import mongo_store
-        mongo_store.ensure_indexes()
-        mongo_store.seed_initial_data()
-        _SCHEMA_READY = True
         return
 
     if USE_POSTGRES:
@@ -488,15 +477,12 @@ def ensure_db_ready():
 
 def reset_all_stock(conn=None):
     """Resets all stock quantities to 0 and clears transactional history while keeping users & products."""
-    if USE_MONGO:
-        import mongo_store
-        mongo_store.MongoStore().reset_all_stock()
-        return
-
     own_conn = conn is None
     if own_conn:
         conn = get_db()
     conn.execute("DELETE FROM notifications")
+    conn.execute("DELETE FROM closed_daily_sheets")
+    conn.execute("DELETE FROM open_branch_sheet")
     conn.execute("DELETE FROM stock_transfers")
     conn.execute("DELETE FROM stock_corrections")
     conn.execute("DELETE FROM daily_inventory")
@@ -510,11 +496,6 @@ def reset_all_stock(conn=None):
 
 def init_db():
     """Creates all tables/indexes if they don't exist."""
-    if USE_MONGO:
-        import mongo_store
-        mongo_store.ensure_indexes()
-        return
-
     conn = get_db()
 
     if USE_POSTGRES:
@@ -600,6 +581,27 @@ def init_db():
                 is_read INTEGER NOT NULL DEFAULT 0,
                 notif_type TEXT NOT NULL DEFAULT 'general',
                 product_id INTEGER,
+                sheet_id INTEGER,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )""",
+            """CREATE TABLE IF NOT EXISTS open_branch_sheet (
+                product_id INTEGER PRIMARY KEY REFERENCES products(id),
+                day_received INTEGER NOT NULL DEFAULT 0,
+                sold INTEGER NOT NULL DEFAULT 0,
+                sheet_date TEXT,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )""",
+            """CREATE TABLE IF NOT EXISTS closed_daily_sheets (
+                id SERIAL PRIMARY KEY,
+                sheet_date TEXT NOT NULL,
+                staff_id INTEGER NOT NULL REFERENCES users(id),
+                staff_name TEXT NOT NULL,
+                total_opening INTEGER NOT NULL DEFAULT 0,
+                total_received INTEGER NOT NULL DEFAULT 0,
+                total_sold INTEGER NOT NULL DEFAULT 0,
+                total_closing INTEGER NOT NULL DEFAULT 0,
+                total_sell_value DOUBLE PRECISION NOT NULL DEFAULT 0,
+                items_json TEXT NOT NULL,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )""",
             """CREATE TABLE IF NOT EXISTS activity_log (
@@ -733,9 +735,34 @@ def init_db():
             is_read INTEGER NOT NULL DEFAULT 0,
             notif_type TEXT NOT NULL DEFAULT 'general',
             product_id INTEGER,
+            sheet_id INTEGER,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (transfer_id) REFERENCES stock_transfers(id),
             FOREIGN KEY (from_user) REFERENCES users(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS open_branch_sheet (
+            product_id INTEGER PRIMARY KEY,
+            day_received INTEGER NOT NULL DEFAULT 0,
+            sold INTEGER NOT NULL DEFAULT 0,
+            sheet_date TEXT,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (product_id) REFERENCES products(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS closed_daily_sheets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sheet_date TEXT NOT NULL,
+            staff_id INTEGER NOT NULL,
+            staff_name TEXT NOT NULL,
+            total_opening INTEGER NOT NULL DEFAULT 0,
+            total_received INTEGER NOT NULL DEFAULT 0,
+            total_sold INTEGER NOT NULL DEFAULT 0,
+            total_closing INTEGER NOT NULL DEFAULT 0,
+            total_sell_value REAL NOT NULL DEFAULT 0,
+            items_json TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (staff_id) REFERENCES users(id)
         );
 
         CREATE TABLE IF NOT EXISTS activity_log (
@@ -776,11 +803,6 @@ def init_db():
 
 def seed_data():
     """Inserts default admin, categories, products, and initial zero stock levels."""
-    if USE_MONGO:
-        import mongo_store
-        mongo_store.seed_initial_data()
-        return
-
     conn = get_db()
     cursor = conn.cursor()
 
@@ -842,5 +864,5 @@ if __name__ == '__main__':
     init_db()
     print("Seeding data...")
     seed_data()
-    backend_name = 'MongoDB' if USE_MONGO else ('PostgreSQL' if USE_POSTGRES else DB_PATH)
+    backend_name = 'PostgreSQL' if USE_POSTGRES else DB_PATH
     print(f"Database ready ({backend_name})")

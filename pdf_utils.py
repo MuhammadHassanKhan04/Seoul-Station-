@@ -39,20 +39,26 @@ def _clean(val):
 
 
 class StationPDF(FPDF):
-    def __init__(self, doc_title, subtitle=''):
+    def __init__(self, doc_title, subtitle='', show_brand=True):
         super().__init__()
         self.doc_title = _clean(doc_title)
         self.subtitle = _clean(subtitle)
+        self.show_brand = show_brand
         self.set_auto_page_break(auto=True, margin=15)
 
     def header(self):
-        self.set_fill_color(15, 23, 42)  # #0F172A
-        self.set_text_color(255, 255, 255)
-        self.set_font('Helvetica', 'B', 11)
-        self.cell(10, 8, 'SS', border=0, align='C', fill=True)
-        self.set_text_color(15, 23, 42)
-        self.set_font('Helvetica', 'B', 14)
-        self.cell(0, 8, f'  SEOUL STATION - {self.doc_title}', ln=True)
+        if self.show_brand:
+            self.set_fill_color(15, 23, 42)  # #0F172A
+            self.set_text_color(255, 255, 255)
+            self.set_font('Helvetica', 'B', 11)
+            self.cell(10, 8, 'SS', border=0, align='C', fill=True)
+            self.set_text_color(15, 23, 42)
+            self.set_font('Helvetica', 'B', 14)
+            self.cell(0, 8, f'  SEOUL STATION - {self.doc_title}', ln=True)
+        else:
+            self.set_text_color(15, 23, 42)
+            self.set_font('Helvetica', 'B', 14)
+            self.cell(0, 8, self.doc_title, ln=True)
         if self.subtitle:
             self.set_font('Helvetica', '', 9)
             self.set_text_color(100, 116, 139)
@@ -66,12 +72,13 @@ class StationPDF(FPDF):
         self.set_y(-12)
         self.set_font('Helvetica', '', 8)
         self.set_text_color(100, 116, 139)
-        self.cell(0, 6, f'Seoul Station Inventory System  |  Page {self.page_no()}', align='C')
+        label = 'Seoul Station Inventory System' if self.show_brand else 'Stock Delivery & Sales Document'
+        self.cell(0, 6, f'{label}  |  Page {self.page_no()}', align='C')
 
 
-def build_invoice_pdf(title, invoice_number, meta_pairs, items, total_purchase, total_sell):
-    """Generates a clean PDF invoice and returns bytes."""
-    pdf = StationPDF(title, f'Invoice #: {invoice_number}')
+def build_invoice_pdf(title, invoice_number, meta_pairs, items, total_purchase=0, total_sell=0):
+    """Generates a clean PDF invoice (sell price only, no brand name) and returns bytes."""
+    pdf = StationPDF(title, f'Invoice #: {invoice_number}', show_brand=False)
     pdf.add_page()
 
     # Meta info grid
@@ -84,14 +91,14 @@ def build_invoice_pdf(title, invoice_number, meta_pairs, items, total_purchase, 
         pdf.cell(0, 6, _clean(val), ln=True)
     pdf.ln(4)
 
-    # Table Header
+    # Table Header (Sell Price only)
     pdf.set_fill_color(241, 245, 249)
     pdf.set_text_color(15, 23, 42)
     pdf.set_font('Helvetica', 'B', 8.5)
-    widths = [64, 26, 18, 26, 26, 30]
-    headers = ['Product', 'Category', 'Qty', 'Purchase/pc', 'Sell/pc', 'Total Cost']
+    widths = [72, 34, 20, 30, 34]
+    headers = ['Product', 'Category', 'Qty', 'Sell/pc', 'Total Sell']
     for w, h in zip(widths, headers):
-        align = 'R' if h in ('Qty', 'Purchase/pc', 'Sell/pc', 'Total Cost') else 'L'
+        align = 'R' if h in ('Qty', 'Sell/pc', 'Total Sell') else 'L'
         pdf.cell(w, 7, h, border=1, align=align, fill=True)
     pdf.ln()
 
@@ -99,24 +106,22 @@ def build_invoice_pdf(title, invoice_number, meta_pairs, items, total_purchase, 
     pdf.set_font('Helvetica', '', 8.5)
     for it in items:
         row_vals = [
-            _clean(it['name'])[:34],
+            _clean(it['name'])[:38],
             _clean(it['category']),
             str(it['quantity']),
-            f"{it['purchase_price']:.2f}",
             f"{it['sell_price']:.2f}",
-            f"{it['line_purchase']:.2f}",
+            f"{it['line_sell']:.2f}",
         ]
         for i, (w, val) in enumerate(zip(widths, row_vals)):
             align = 'R' if i >= 2 else 'L'
             pdf.cell(w, 7, val, border=1, align=align)
         pdf.ln()
 
-    # Totals box
+    # Totals box (Sell Value only)
     pdf.ln(4)
     pdf.set_font('Helvetica', 'B', 10)
-    pdf.cell(134, 7, 'Total Purchase Cost:', align='R')
-    pdf.cell(56, 7, f'{total_purchase:.2f}', align='R', ln=True)
-    pdf.cell(134, 7, 'Total Retail / Sell Value:', align='R')
+    pdf.set_text_color(15, 23, 42)
+    pdf.cell(134, 7, 'Total Sell Value:', align='R')
     pdf.cell(56, 7, f'{total_sell:.2f}', align='R', ln=True)
 
     return bytes(pdf.output())
@@ -228,6 +233,10 @@ def build_history_pdf(from_date, to_date, category_label, short_items, inventory
         ]
         for inv in inventory_records
     ]
+    inv_tot_open = sum(int(inv['opening_stock']) for inv in inventory_records)
+    inv_tot_recv = sum(int(inv['day_received']) + int(inv['night_received']) for inv in inventory_records)
+    inv_tot_sold = sum(int(inv['sold']) for inv in inventory_records)
+    inv_tot_val = sum(float(inv['sold']) * float(_rget(inv, 'sell_price', 0) or 0) for inv in inventory_records)
     _draw_pdf_table(
         pdf,
         ['Date', 'Product', 'Open', 'Recv', 'Sold', 'Left', 'Sell Val'],
@@ -235,6 +244,7 @@ def build_history_pdf(from_date, to_date, category_label, short_items, inventory
         ['L', 'L', 'R', 'R', 'R', 'R', 'R'],
         inv_rows,
         empty_msg='No daily records for the selected filters.',
+        summary_row=['', 'TOTAL', str(inv_tot_open), str(inv_tot_recv), str(inv_tot_sold), '-', f'{inv_tot_val:.2f}'] if inv_rows else None,
     )
     pdf.ln(5)
 
@@ -330,17 +340,19 @@ def build_dataset_pdf(dataset, from_date, to_date, category_label, short_items, 
             empty_msg='No short / low-stock products.',
         )
     if dataset == 'inventory':
-        total_sold = sum(int(r['sold']) for r in inventory_records)
+        total_open = sum(int(r['opening_stock']) for r in inventory_records)
         total_recv = sum(int(r['day_received']) + int(r['night_received']) for r in inventory_records)
+        total_sold = sum(int(r['sold']) for r in inventory_records)
         total_val = sum(float(r['sold']) * float(_rget(r, 'sell_price', 0) or 0) for r in inventory_records)
         rows = [
             [
-                r['date'],
-                _clean(r['product_name'])[:26],
+                _clean(r['date']),
+                _clean(r['product_name'])[:25],
                 str(r['opening_stock']),
                 str(r['day_received'] + r['night_received']),
                 str(r['sold']),
                 str(r['closing_stock']),
+                f"{float(_rget(r, 'sell_price', 0) or 0):.2f}",
                 f"{(float(r['sold']) * float(_rget(r, 'sell_price', 0) or 0)):.2f}",
                 _clean(_rget(r, 'creator_name') or '-')[:14],
             ]
@@ -348,35 +360,40 @@ def build_dataset_pdf(dataset, from_date, to_date, category_label, short_items, 
         ]
         return build_table_pdf(
             'Daily Branch Stock & Sales', range_str,
-            ['Date', 'Product', 'Open', 'Recv', 'Sold', 'Close', 'Sold Val', 'Staff'],
-            [22, 48, 16, 16, 16, 18, 26, 28],
-            ['L', 'L', 'R', 'R', 'R', 'R', 'R', 'L'],
+            ['Date', 'Product', 'Open', 'Recv', 'Sold', 'Total', 'Sell/pc', 'Sell Val', 'Staff'],
+            [21, 44, 14, 14, 14, 16, 18, 23, 26],
+            ['L', 'L', 'R', 'R', 'R', 'R', 'R', 'R', 'L'],
             rows,
-            summary_lines=[f"Records: {len(rows)} | Total Received: {total_recv} units | Total Sold: {total_sold} units | Total Sales Value: {total_val:.2f}"],
+            summary_lines=[f"Records: {len(rows)} | Opening: {total_open} | Day Recv: {total_recv} | Sold: {total_sold} | Total Sell Value: {total_val:.2f}"],
+            summary_row=['', 'GRAND TOTAL', str(total_open), str(total_recv), str(total_sold), '-', '-', f'{total_val:.2f}', '-'] if rows else None,
         )
     if dataset == 'transfers':
         total_qty = sum(int(r['quantity']) for r in transfer_records)
+        total_sell_val = sum(int(r['quantity']) * float(_rget(r, 'unit_sell_price', 0) or 0) for r in transfer_records)
         rows = [
             [
                 _clean(_rget(r, 'created_at', '')[:16]),
                 _clean(_rget(r, 'invoice_number') or f"TR-{r['id']}"),
-                _clean(r['product_name'])[:28],
+                _clean(r['product_name'])[:26],
                 str(r['quantity']),
+                f"{(int(r['quantity']) * float(_rget(r, 'unit_sell_price', 0) or 0)):.2f}",
                 _clean(r['status']).upper(),
-                _clean(_rget(r, 'creator_name') or '-')[:15],
-                _clean(_rget(r, 'receiver_name') or '-')[:15],
+                _clean(_rget(r, 'receiver_name') or _rget(r, 'creator_name') or '-')[:14],
             ]
             for r in transfer_records
         ]
         return build_table_pdf(
             'Transfers & Invoices Report', range_str,
-            ['Date', 'Invoice #', 'Product', 'Qty', 'Status', 'Sent By', 'Recv By'],
-            [28, 28, 48, 16, 22, 24, 24],
-            ['L', 'L', 'L', 'R', 'L', 'L', 'L'],
+            ['Date', 'Invoice #', 'Product', 'Qty', 'Sell Val', 'Status', 'By'],
+            [28, 28, 46, 16, 24, 22, 26],
+            ['L', 'L', 'L', 'R', 'R', 'L', 'L'],
             rows,
-            summary_lines=[f"Total Transfers: {len(rows)} | Total Dispatched Units: {total_qty}"],
+            summary_lines=[f"Total Transfers: {len(rows)} | Dispatched Units: {total_qty} | Total Sell Value: {total_sell_val:.2f}"],
+            summary_row=['', 'TOTAL', f'{len(rows)} items', str(total_qty), f'{total_sell_val:.2f}', '-', '-'] if rows else None,
         )
     if dataset == 'batches':
+        total_added = sum(int(b['quantity_added']) for b in batch_records)
+        total_left = sum(int(b['remaining_quantity']) for b in batch_records)
         rows = [
             [
                 _clean(_rget(b, 'created_at', '')[:16]),
@@ -385,16 +402,18 @@ def build_dataset_pdf(dataset, from_date, to_date, category_label, short_items, 
                 str(b['quantity_added']),
                 str(b['remaining_quantity']),
                 _clean(b['expiry_date']),
-                f"{float(_rget(b, 'purchase_price', 0) or 0):.2f}",
+                f"{float(_rget(b, 'sell_price', 0) or 0):.2f}",
             ]
             for b in batch_records
         ]
         return build_table_pdf(
             'Stock-In Batches Report', range_str,
-            ['Date', 'Invoice #', 'Product', 'Added', 'Left', 'Expiry', 'Cost/pc'],
+            ['Date', 'Invoice #', 'Product', 'Added', 'Left', 'Expiry', 'Sell/pc'],
             [28, 28, 52, 18, 18, 24, 22],
             ['L', 'L', 'L', 'R', 'R', 'L', 'R'],
             rows,
+            summary_lines=[f"Batches: {len(rows)} | Total Added: {total_added} units | Total Remaining: {total_left} units"],
+            summary_row=['', 'TOTAL', f'{len(rows)} batches', str(total_added), str(total_left), '-', '-'] if rows else None,
         )
     if dataset == 'corrections':
         rows = [
@@ -420,17 +439,17 @@ def build_dataset_pdf(dataset, from_date, to_date, category_label, short_items, 
         total_main = sum(int(p['main_stock']) for p in products_list)
         total_branch = sum(int(p['branch_stock']) for p in products_list)
         total_all = total_main + total_branch
-        total_cost = sum((int(p['main_stock']) + int(p['branch_stock'])) * float(p['purchase_price'] or 0) for p in products_list)
+        total_sell_val = sum((int(p['main_stock']) + int(p['branch_stock'])) * float(p['sell_price'] or 0) for p in products_list)
         rows = [
             [
                 str(idx + 1),
-                _clean(p['name'])[:27],
+                _clean(p['name'])[:25],
                 _clean(p['category_name']),
                 str(p['main_stock']),
                 str(p['branch_stock']),
                 str(int(p['main_stock']) + int(p['branch_stock'])),
-                f"{float(p['purchase_price'] or 0):.2f}",
                 f"{float(p['sell_price'] or 0):.2f}",
+                f"{((int(p['main_stock']) + int(p['branch_stock'])) * float(p['sell_price'] or 0)):.2f}",
                 _clean(p.get('next_expiry') or '-'),
             ]
             for idx, p in enumerate(products_list)
@@ -438,14 +457,14 @@ def build_dataset_pdf(dataset, from_date, to_date, category_label, short_items, 
         return build_table_pdf(
             'Products & Current Stock Report',
             range_str,
-            ['#', 'Product', 'Category', 'Main', 'Branch', 'Total', 'Buy/pc', 'Sell/pc', 'Expiry'],
-            [10, 50, 22, 16, 18, 16, 18, 18, 22],
+            ['#', 'Product', 'Category', 'Main', 'Branch', 'Total', 'Sell/pc', 'Sell Val', 'Expiry'],
+            [10, 48, 22, 16, 18, 16, 18, 22, 20],
             ['R', 'L', 'L', 'R', 'R', 'R', 'R', 'R', 'L'],
             rows,
             summary_lines=[
-                f"Active Products: {len(products_list)} | Main Warehouse: {total_main} units | Branch Warehouse: {total_branch} units | Total: {total_all} units | Cost Value: {total_cost:.2f}"
+                f"Active Products: {len(products_list)} | Main Warehouse: {total_main} units | Branch Warehouse: {total_branch} units | Total Stock: {total_all} units | Total Sell Value: {total_sell_val:.2f}"
             ],
-            summary_row=['', 'GRAND TOTAL', f'{len(products_list)} items', str(total_main), str(total_branch), str(total_all), '-', '-', '-'],
+            summary_row=['', 'GRAND TOTAL', f'{len(products_list)} items', str(total_main), str(total_branch), str(total_all), '-', f'{total_sell_val:.2f}', '-'],
         )
     if dataset == 'alerts':
         alerts_list = alerts_records or []
@@ -488,6 +507,53 @@ def build_dataset_pdf(dataset, from_date, to_date, category_label, short_items, 
         )
     return build_history_pdf(
         from_date, to_date, category_label, short_items, inventory_records, transfer_records, correction_records, activity_records
+    )
+
+
+def build_daily_sheet_pdf(sheet_date, staff_name, items, sheet_id=None):
+    """Builds formatted PDF for either a closed Day Sheet snapshot or the active Branch Sheet (no purchase prices)."""
+    tot_open = sum(int(_rget(i, 'opening_stock', _rget(i, 'opening', 0)) or 0) for i in items)
+    tot_recv = sum(int(_rget(i, 'day_received', _rget(i, 'received_today', 0)) or 0) for i in items)
+    tot_sold = sum(int(_rget(i, 'sold', _rget(i, 'sold_today', 0)) or 0) for i in items)
+    tot_close = sum(int(_rget(i, 'closing_stock', _rget(i, 'remaining', 0)) or 0) for i in items)
+    tot_val = sum(
+        int(_rget(i, 'sold', _rget(i, 'sold_today', 0)) or 0) * float(_rget(i, 'sell_price', 0) or 0)
+        for i in items
+    )
+
+    rows = []
+    for idx, i in enumerate(items):
+        op = int(_rget(i, 'opening_stock', _rget(i, 'opening', 0)) or 0)
+        dr = int(_rget(i, 'day_received', _rget(i, 'received_today', 0)) or 0)
+        sd = int(_rget(i, 'sold', _rget(i, 'sold_today', 0)) or 0)
+        cl = int(_rget(i, 'closing_stock', _rget(i, 'remaining', 0)) or 0)
+        sp = float(_rget(i, 'sell_price', 0) or 0)
+        sv = sd * sp
+        rows.append([
+            str(idx + 1),
+            _clean(_rget(i, 'name', ''))[:25],
+            _clean(_rget(i, 'category_name', '')),
+            str(op),
+            str(dr),
+            str(sd),
+            str(cl),
+            f"{sp:.2f}",
+            f"{sv:.2f}",
+        ])
+
+    title = f"Daily Branch Stock Sheet #{sheet_id}" if sheet_id else "Current Branch Stock & Sales Sheet"
+    subtitle = f"Date: {sheet_date} | Submitted By: {_clean(staff_name or 'Staff')}"
+    return build_table_pdf(
+        title,
+        subtitle,
+        ['#', 'Product Name', 'Category', 'Opening', 'Day Recv', 'Sold', 'Total', 'Sell/pc', 'Sell Val'],
+        [10, 48, 22, 18, 20, 16, 16, 18, 22],
+        ['R', 'L', 'L', 'R', 'R', 'R', 'R', 'R', 'R'],
+        rows,
+        summary_lines=[
+            f"Items: {len(rows)} | Opening: {tot_open} | Day Recv: {tot_recv} | Sold: {tot_sold} | Closing Total: {tot_close} | Total Sell Value: {tot_val:.2f}"
+        ],
+        summary_row=['', 'GRAND TOTAL', f'{len(rows)} items', str(tot_open), str(tot_recv), str(tot_sold), str(tot_close), '-', f'{tot_val:.2f}'] if rows else None,
     )
 
 
