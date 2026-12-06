@@ -23,6 +23,16 @@ def _str_ts(val):
     return str(val)
 
 
+def _clean_iso_date(val):
+    s = (val or '').strip()[:10]
+    if not s:
+        return ''
+    try:
+        return datetime.date.fromisoformat(s).isoformat()
+    except ValueError:
+        return ''
+
+
 class SqlStore:
     def __init__(self, db):
         self.db = db
@@ -1279,6 +1289,8 @@ class SqlStore:
     # History, Invoices & Settings
     # ------------------------------------------
     def query_history_data(self, from_date='', to_date='', category_id=None, limit=2000):
+        from_date = _clean_iso_date(from_date)
+        to_date = _clean_iso_date(to_date)
         inv_query = """
             SELECT di.*, p.name as product_name, p.sell_price, p.purchase_price,
                    c.name as category_name, u.name as creator_name
@@ -1313,10 +1325,10 @@ class SqlStore:
         """
         trans_params = []
         if from_date:
-            trans_query += " AND DATE(st.created_at) >= DATE(?)"
+            trans_query += " AND DATE(st.created_at) >= ?"
             trans_params.append(from_date)
         if to_date:
-            trans_query += " AND DATE(st.created_at) <= DATE(?)"
+            trans_query += " AND DATE(st.created_at) <= ?"
             trans_params.append(to_date)
         if category_id:
             trans_query += " AND p.category_id = ?"
@@ -1334,10 +1346,10 @@ class SqlStore:
         """
         corr_params = []
         if from_date:
-            corr_query += " AND DATE(sc.created_at) >= DATE(?)"
+            corr_query += " AND DATE(sc.created_at) >= ?"
             corr_params.append(from_date)
         if to_date:
-            corr_query += " AND DATE(sc.created_at) <= DATE(?)"
+            corr_query += " AND DATE(sc.created_at) <= ?"
             corr_params.append(to_date)
         if category_id:
             corr_query += " AND p.category_id = ?"
@@ -1355,10 +1367,10 @@ class SqlStore:
         """
         batch_params = []
         if from_date:
-            batch_query += " AND DATE(sb.created_at) >= DATE(?)"
+            batch_query += " AND DATE(sb.created_at) >= ?"
             batch_params.append(from_date)
         if to_date:
-            batch_query += " AND DATE(sb.created_at) <= DATE(?)"
+            batch_query += " AND DATE(sb.created_at) <= ?"
             batch_params.append(to_date)
         if category_id:
             batch_query += " AND p.category_id = ?"
@@ -1370,6 +1382,8 @@ class SqlStore:
         return inventory_records, transfer_records, correction_records, batch_records, short_items
 
     def query_user_history(self, from_date='', to_date='', category_id=None):
+        from_date = _clean_iso_date(from_date)
+        to_date = _clean_iso_date(to_date)
         inv_query = """
             SELECT di.*, p.name as product_name, c.name as category_name
             FROM daily_inventory di
@@ -1399,10 +1413,10 @@ class SqlStore:
         """
         trans_params = []
         if from_date:
-            trans_query += " AND DATE(st.created_at) >= DATE(?)"
+            trans_query += " AND DATE(st.created_at) >= ?"
             trans_params.append(from_date)
         if to_date:
-            trans_query += " AND DATE(st.created_at) <= DATE(?)"
+            trans_query += " AND DATE(st.created_at) <= ?"
             trans_params.append(to_date)
         if category_id:
             trans_query += " AND p.category_id = ?"

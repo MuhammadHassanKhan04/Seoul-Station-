@@ -421,6 +421,17 @@ def run_backend_suite(backend_label):
             inv_rows, _, _, _, _ = database.get_store().query_history_data()
             assert_true(any(r['product_name'] == created_product_name for r in inv_rows), "History lost on deactivation")
 
+            # Verify date filters (both valid and malformed) and PostgreSQL SQL translation
+            utc_today = datetime.datetime.now(datetime.timezone.utc).date()
+            from_d = (utc_today - datetime.timedelta(days=1)).isoformat()
+            to_d = (utc_today + datetime.timedelta(days=1)).isoformat()
+            _, df_tr, df_corr, df_batch, _ = database.get_store().query_history_data(from_date=from_d, to_date=to_d)
+            assert_true(len(df_tr) >= 1 and len(df_batch) >= 1, "Date-filtered admin history returned empty")
+            u_inv, u_tr = database.get_store().query_user_history(from_date='bad-date', to_date=to_d)
+            assert_true(len(u_inv) >= 1 and len(u_tr) >= 1, "User history date filter failed")
+            pg_sql = database.PgCursorWrapper._translate_sql("INSERT OR IGNORE INTO users (id, email) VALUES (?, ?)")
+            assert_true('%s' in pg_sql and 'ON CONFLICT DO NOTHING' in pg_sql, f"Pg SQL translation mismatch: {pg_sql}")
+
         deact_client = ss_app.app.test_client()
         r_blocked = login(deact_client, 'test_staff@seoulstation.com', 'staff123')
         assert_true('/login' in (r_blocked.location or '') or r_blocked.status_code == 200, "Deactivated user allowed login!")

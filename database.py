@@ -178,6 +178,7 @@ class PgCursorWrapper:
             and 'ON CONFLICT' not in upper
             and 'RETURNING' not in upper
             and 'APP_SETTINGS' not in upper
+            and 'OPEN_BRANCH_SHEET' not in upper
         )
         if needs_id:
             translated = translated.rstrip().rstrip(';') + ' RETURNING id'
@@ -438,10 +439,12 @@ def ensure_db_ready():
         return
 
     if USE_POSTGRES:
+        conn = None
         try:
             conn = get_db()
             row = conn.execute("SELECT to_regclass('public.users') AS tbl").fetchone()
             conn.close()
+            conn = None
             if not row or row['tbl'] is None:
                 init_db()
                 seed_data()
@@ -449,6 +452,11 @@ def ensure_db_ready():
                 ensure_schema_updates()
             _SCHEMA_READY = True
         except Exception:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
             init_db()
             seed_data()
             _SCHEMA_READY = True
@@ -809,7 +817,7 @@ def seed_data():
     cursor.execute("SELECT id FROM users WHERE email = ?", ('admin@seoulstation.com',))
     if cursor.fetchone() is None:
         cursor.execute(
-            "INSERT INTO users (name, email, password_hash, role, is_active) VALUES (?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO users (name, email, password_hash, role, is_active) VALUES (?, ?, ?, ?, ?)",
             (
                 'Admin',
                 'admin@seoulstation.com',
