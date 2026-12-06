@@ -122,30 +122,59 @@ def build_invoice_pdf(title, invoice_number, meta_pairs, items, total_purchase, 
     return bytes(pdf.output())
 
 
-def _draw_pdf_table(pdf, headers, widths, aligns, rows, fill_rgb=(241, 245, 249), empty_msg='No records found.'):
-    """Renders a bordered PDF table with shared styling and empty-state fallback."""
-    if not rows:
-        pdf.set_font('Helvetica', '', 9)
-        pdf.cell(0, 6, _clean(empty_msg), ln=True)
-        return
+def _draw_table_header(pdf, headers, widths, aligns, fill_rgb=(241, 245, 249)):
     pdf.set_fill_color(*fill_rgb)
+    pdf.set_text_color(15, 23, 42)
     pdf.set_font('Helvetica', 'B', 8)
     for w, h, a in zip(widths, headers, aligns):
         pdf.cell(w, 6.5, _clean(h), border=1, align=a, fill=True)
     pdf.ln()
-    pdf.set_font('Helvetica', '', 8)
+
+
+def _draw_pdf_table(pdf, headers, widths, aligns, rows, fill_rgb=(241, 245, 249), empty_msg='No records found.', summary_row=None):
+    """Renders a bordered PDF table with repeating page headers, dark text reset, and optional summary row."""
+    if not rows:
+        pdf.set_text_color(100, 116, 139)
+        pdf.set_font('Helvetica', '', 9)
+        pdf.cell(0, 6, _clean(empty_msg), ln=True)
+        pdf.set_text_color(15, 23, 42)
+        return
+
+    _draw_table_header(pdf, headers, widths, aligns, fill_rgb)
     for vals in rows:
+        if pdf.will_page_break(6.5):
+            pdf.add_page()
+            _draw_table_header(pdf, headers, widths, aligns, fill_rgb)
+        pdf.set_text_color(15, 23, 42)
+        pdf.set_font('Helvetica', '', 8)
         for w, v, a in zip(widths, vals, aligns):
             pdf.cell(w, 6, _clean(v), border=1, align=a)
         pdf.ln()
 
+    if summary_row:
+        if pdf.will_page_break(7):
+            pdf.add_page()
+            _draw_table_header(pdf, headers, widths, aligns, fill_rgb)
+        pdf.set_fill_color(241, 245, 249)
+        pdf.set_text_color(15, 23, 42)
+        pdf.set_font('Helvetica', 'B', 8.5)
+        for w, v, a in zip(widths, summary_row, aligns):
+            pdf.cell(w, 6.5, _clean(v), border=1, align=a, fill=True)
+        pdf.ln()
 
-def build_table_pdf(title, subtitle, headers, widths, aligns, rows, empty_msg='No records found.'):
+
+def build_table_pdf(title, subtitle, headers, widths, aligns, rows, empty_msg='No records found.', summary_lines=None, summary_row=None):
     """Generates a standalone PDF report for a single dataset."""
     pdf = StationPDF(title, subtitle)
     pdf.add_page()
     pdf.set_text_color(15, 23, 42)
-    _draw_pdf_table(pdf, headers, widths, aligns, rows, empty_msg=empty_msg)
+    if summary_lines:
+        pdf.set_fill_color(248, 250, 252)
+        pdf.set_font('Helvetica', 'B', 9)
+        for line in summary_lines:
+            pdf.cell(0, 6.5, _clean(line), border=1, fill=True, ln=True)
+        pdf.ln(4)
+    _draw_pdf_table(pdf, headers, widths, aligns, rows, empty_msg=empty_msg, summary_row=summary_row)
     return bytes(pdf.output())
 
 
@@ -162,19 +191,21 @@ def build_history_pdf(from_date, to_date, category_label, short_items, inventory
     pdf.set_text_color(15, 23, 42)
     short_rows = [
         [
-            _clean(s['name'])[:36],
+            str(idx + 1),
+            _clean(s['name'])[:34],
             _clean(s['category_name']),
+            str(s['main_stock']),
             str(s['branch_stock']),
             str(s['low_stock_threshold']),
             str(max(0, s['low_stock_threshold'] - s['branch_stock'])),
         ]
-        for s in short_items
+        for idx, s in enumerate(short_items)
     ]
     _draw_pdf_table(
         pdf,
-        ['Product', 'Category', 'Branch Qty', 'Limit', 'Short By'],
-        [70, 32, 28, 28, 32],
-        ['L', 'L', 'R', 'R', 'R'],
+        ['#', 'Product', 'Category', 'Main', 'Branch', 'Limit', 'Short By'],
+        [10, 64, 28, 20, 22, 22, 24],
+        ['R', 'L', 'L', 'R', 'R', 'R', 'R'],
         short_rows,
         fill_rgb=(254, 242, 242),
         empty_msg='No products are currently below threshold.',
@@ -183,24 +214,25 @@ def build_history_pdf(from_date, to_date, category_label, short_items, inventory
 
     # Section 2: Daily Sales & Stock History
     pdf.set_font('Helvetica', 'B', 11)
+    pdf.set_text_color(15, 23, 42)
     pdf.cell(0, 7, f'2. Daily Branch Stock & Sales History ({len(inventory_records)} records)', ln=True)
     inv_rows = [
         [
             _clean(inv['date']),
-            _clean(inv['product_name'])[:30],
-            _clean(inv['category_name']),
+            _clean(inv['product_name'])[:28],
+            str(inv['opening_stock']),
             str(inv['day_received'] + inv['night_received']),
             str(inv['sold']),
             str(inv['closing_stock']),
             f"{(float(inv['sold']) * float(_rget(inv, 'sell_price', 0) or 0)):.2f}",
         ]
-        for inv in inventory_records[:120]
+        for inv in inventory_records
     ]
     _draw_pdf_table(
         pdf,
-        ['Date', 'Product', 'Category', 'Recv', 'Sold', 'Left', 'Sell Val'],
-        [24, 58, 28, 18, 18, 18, 26],
-        ['L', 'L', 'L', 'R', 'R', 'R', 'R'],
+        ['Date', 'Product', 'Open', 'Recv', 'Sold', 'Left', 'Sell Val'],
+        [24, 62, 18, 18, 18, 20, 30],
+        ['L', 'L', 'R', 'R', 'R', 'R', 'R'],
         inv_rows,
         empty_msg='No daily records for the selected filters.',
     )
@@ -208,6 +240,7 @@ def build_history_pdf(from_date, to_date, category_label, short_items, inventory
 
     # Section 3: Transfers Log
     pdf.set_font('Helvetica', 'B', 11)
+    pdf.set_text_color(15, 23, 42)
     pdf.cell(0, 7, f'3. Stock Transfers ({len(transfer_records)} records)', ln=True)
     tr_rows = [
         [
@@ -218,7 +251,7 @@ def build_history_pdf(from_date, to_date, category_label, short_items, inventory
             _clean(t['status']).upper(),
             _clean(_rget(t, 'creator_name') or '-')[:16],
         ]
-        for t in transfer_records[:100]
+        for t in transfer_records
     ]
     _draw_pdf_table(
         pdf,
@@ -232,6 +265,7 @@ def build_history_pdf(from_date, to_date, category_label, short_items, inventory
 
     # Section 4: Corrections Log
     pdf.set_font('Helvetica', 'B', 11)
+    pdf.set_text_color(15, 23, 42)
     pdf.cell(0, 7, f'4. Stock Corrections ({len(correction_records)} records)', ln=True)
     cr_rows = [
         [
@@ -241,7 +275,7 @@ def build_history_pdf(from_date, to_date, category_label, short_items, inventory
             f"{c['old_quantity']} -> {c['new_quantity']}",
             _clean(c['reason'])[:26],
         ]
-        for c in correction_records[:80]
+        for c in correction_records
     ]
     _draw_pdf_table(
         pdf,
@@ -255,6 +289,7 @@ def build_history_pdf(from_date, to_date, category_label, short_items, inventory
     if activity_records is not None:
         pdf.ln(5)
         pdf.set_font('Helvetica', 'B', 11)
+        pdf.set_text_color(15, 23, 42)
         pdf.cell(0, 7, f'5. User Activity Log ({len(activity_records)} records)', ln=True)
         act_rows = [
             [
@@ -264,7 +299,7 @@ def build_history_pdf(from_date, to_date, category_label, short_items, inventory
                 _clean(_rget(a, 'action') or '-')[:14],
                 _clean(_rget(a, 'details') or '-')[:52],
             ]
-            for a in activity_records[:100]
+            for a in activity_records
         ]
         _draw_pdf_table(
             pdf,
@@ -278,23 +313,26 @@ def build_history_pdf(from_date, to_date, category_label, short_items, inventory
     return bytes(pdf.output())
 
 
-def build_dataset_pdf(dataset, from_date, to_date, category_label, short_items, inventory_records, transfer_records, correction_records, batch_records, products_list, activity_records=None):
+def build_dataset_pdf(dataset, from_date, to_date, category_label, short_items, inventory_records, transfer_records, correction_records, batch_records, products_list, activity_records=None, alerts_records=None):
     """Builds a clean formatted PDF for any exported dataset (zero CSV)."""
     range_str = f"Range: {from_date or 'All'} to {to_date or 'All'} | Category: {category_label or 'All'}"
     if dataset == 'shortage':
         rows = [
-            [s['name'][:36], s['category_name'], str(s['main_stock']), str(s['branch_stock']), str(s['low_stock_threshold']), str(max(0, s['low_stock_threshold'] - s['branch_stock']))]
-            for s in short_items
+            [str(idx + 1), s['name'][:34], s['category_name'], str(s['main_stock']), str(s['branch_stock']), str(s['low_stock_threshold']), str(max(0, s['low_stock_threshold'] - s['branch_stock']))]
+            for idx, s in enumerate(short_items)
         ]
         return build_table_pdf(
             'Shortage Report', range_str,
-            ['Product', 'Category', 'Main', 'Branch', 'Limit', 'Short By'],
-            [64, 28, 22, 24, 24, 28],
-            ['L', 'L', 'R', 'R', 'R', 'R'],
+            ['#', 'Product', 'Category', 'Main', 'Branch', 'Limit', 'Short By'],
+            [10, 60, 28, 22, 22, 22, 26],
+            ['R', 'L', 'L', 'R', 'R', 'R', 'R'],
             rows,
             empty_msg='No short / low-stock products.',
         )
     if dataset == 'inventory':
+        total_sold = sum(int(r['sold']) for r in inventory_records)
+        total_recv = sum(int(r['day_received']) + int(r['night_received']) for r in inventory_records)
+        total_val = sum(float(r['sold']) * float(_rget(r, 'sell_price', 0) or 0) for r in inventory_records)
         rows = [
             [
                 r['date'],
@@ -314,8 +352,10 @@ def build_dataset_pdf(dataset, from_date, to_date, category_label, short_items, 
             [22, 48, 16, 16, 16, 18, 26, 28],
             ['L', 'L', 'R', 'R', 'R', 'R', 'R', 'L'],
             rows,
+            summary_lines=[f"Records: {len(rows)} | Total Received: {total_recv} units | Total Sold: {total_sold} units | Total Sales Value: {total_val:.2f}"],
         )
     if dataset == 'transfers':
+        total_qty = sum(int(r['quantity']) for r in transfer_records)
         rows = [
             [
                 _clean(_rget(r, 'created_at', '')[:16]),
@@ -334,6 +374,7 @@ def build_dataset_pdf(dataset, from_date, to_date, category_label, short_items, 
             [28, 28, 48, 16, 22, 24, 24],
             ['L', 'L', 'L', 'R', 'L', 'L', 'L'],
             rows,
+            summary_lines=[f"Total Transfers: {len(rows)} | Total Dispatched Units: {total_qty}"],
         )
     if dataset == 'batches':
         rows = [
@@ -376,24 +417,55 @@ def build_dataset_pdf(dataset, from_date, to_date, category_label, short_items, 
             rows,
         )
     if dataset == 'products':
+        total_main = sum(int(p['main_stock']) for p in products_list)
+        total_branch = sum(int(p['branch_stock']) for p in products_list)
+        total_all = total_main + total_branch
+        total_cost = sum((int(p['main_stock']) + int(p['branch_stock'])) * float(p['purchase_price'] or 0) for p in products_list)
         rows = [
             [
-                _clean(p['name'])[:30],
+                str(idx + 1),
+                _clean(p['name'])[:27],
                 _clean(p['category_name']),
                 str(p['main_stock']),
                 str(p['branch_stock']),
+                str(int(p['main_stock']) + int(p['branch_stock'])),
                 f"{float(p['purchase_price'] or 0):.2f}",
                 f"{float(p['sell_price'] or 0):.2f}",
                 _clean(p.get('next_expiry') or '-'),
             ]
-            for p in products_list
+            for idx, p in enumerate(products_list)
         ]
         return build_table_pdf(
-            'Products & Current Stock Report', range_str,
-            ['Product', 'Category', 'Main', 'Branch', 'Buy/pc', 'Sell/pc', 'Next Exp'],
-            [56, 26, 20, 20, 22, 22, 24],
-            ['L', 'L', 'R', 'R', 'R', 'R', 'L'],
+            'Products & Current Stock Report',
+            range_str,
+            ['#', 'Product', 'Category', 'Main', 'Branch', 'Total', 'Buy/pc', 'Sell/pc', 'Expiry'],
+            [10, 50, 22, 16, 18, 16, 18, 18, 22],
+            ['R', 'L', 'L', 'R', 'R', 'R', 'R', 'R', 'L'],
             rows,
+            summary_lines=[
+                f"Active Products: {len(products_list)} | Main Warehouse: {total_main} units | Branch Warehouse: {total_branch} units | Total: {total_all} units | Cost Value: {total_cost:.2f}"
+            ],
+            summary_row=['', 'GRAND TOTAL', f'{len(products_list)} items', str(total_main), str(total_branch), str(total_all), '-', '-', '-'],
+        )
+    if dataset == 'alerts':
+        alerts_list = alerts_records or []
+        rows = [
+            [
+                _clean(_rget(n, 'created_at', '')[:16]),
+                _clean(_rget(n, 'sender_name') or 'System')[:16],
+                'READ' if n.get('is_read') else 'UNREAD',
+                _clean(_rget(n, 'notif_type') or 'activity')[:10],
+                _clean(_rget(n, 'message') or '-')[:58],
+            ]
+            for n in alerts_list
+        ]
+        return build_table_pdf(
+            'Saved Alerts History', range_str,
+            ['Date', 'From', 'State', 'Type', 'Alert Message'],
+            [28, 28, 16, 20, 98],
+            ['L', 'L', 'L', 'L', 'L'],
+            rows,
+            empty_msg='No alerts saved yet.',
         )
     if dataset == 'activity':
         act_list = activity_records or []

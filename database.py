@@ -46,13 +46,20 @@ def _resolve_mongo_url():
         'MONGO_URI',
         'MONGO_URL',
         'MONGODB_URL',
+        'MONGODB_CONNECTION_STRING',
     ]
     raw = ''
     for key in candidates:
         val = os.environ.get(key, '').strip().strip('"').strip("'").strip()
-        if val:
+        if val.startswith(('mongodb://', 'mongodb+srv://')):
             raw = val
             break
+
+    if not raw:
+        # Also accept DATABASE_URL if a MongoDB URI was pasted there on Vercel
+        db_val = os.environ.get('DATABASE_URL', '').strip().strip('"').strip("'").strip()
+        if db_val.startswith(('mongodb://', 'mongodb+srv://')):
+            raw = db_val
 
     if not raw:
         for key, val in sorted(os.environ.items()):

@@ -8,7 +8,10 @@
         <h1 class="page-title">Main Warehouse Overview</h1>
         <p class="page-subtitle">Dispatch stock from Main Warehouse to Branch Warehouse on behalf of Admin.</p>
     </div>
-    <a href="{{ url_for('dispatcher_transfer') }}" class="btn btn-primary">Dispatch to Branch</a>
+    <div class="d-flex flex-wrap gap-2">
+        <a href="{{ url_for('export_stock_pdf') }}" class="btn btn-outline-secondary">Download Stock PDF</a>
+        <a href="{{ url_for('dispatcher_transfer') }}" class="btn btn-primary">Dispatch to Branch</a>
+    </div>
 </div>
 
 <div class="row g-3 mb-4">

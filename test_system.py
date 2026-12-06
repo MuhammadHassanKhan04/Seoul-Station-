@@ -295,7 +295,13 @@ def run_backend_suite(backend_label):
         assert_true(created_product_name in notifs_html, "Admin notifications missing test product expiry alert")
 
         r_read_all = admin_client.post('/admin/notifications/read-all', headers={'X-Requested-With': 'XMLHttpRequest'})
-        assert_true(r_read_all.status_code == 200 and r_read_all.get_json()['ok'], "Read-all alerts failed")
+        assert_true(r_read_all.status_code == 200 and r_read_all.get_json()['ok'] and r_read_all.get_json().get('unread_count') == 0, "Read-all alerts failed")
+
+        r_notifs_after = admin_client.get('/admin/notifications')
+        notifs_after_html = r_notifs_after.get_data(as_text=True)
+        assert_true('All caught up' in notifs_after_html, "Unread alerts pane should be cleared after read-all")
+        assert_true('SHORTAGE ALERT' in notifs_after_html and 'SALES REPORT' in notifs_after_html, "Saved Alerts Archive lost read alerts!")
+        assert_true('data-state="read"' in notifs_after_html, "Saved Alerts Archive missing Read state pill")
 
         r_hist = admin_client.get('/admin/history')
         hist_html = r_hist.get_data(as_text=True)
@@ -305,11 +311,14 @@ def run_backend_suite(backend_label):
         r_hist_pdf = admin_client.get('/admin/history/pdf')
         assert_true(r_hist_pdf.status_code == 200 and r_hist_pdf.mimetype == 'application/pdf' and r_hist_pdf.data.startswith(b'%PDF'), "History PDF invalid")
 
-        for ds in ['all', 'shortage', 'inventory', 'transfers', 'batches', 'corrections', 'products', 'activity']:
+        for ds in ['all', 'shortage', 'inventory', 'transfers', 'batches', 'corrections', 'products', 'activity', 'alerts']:
             rp_pdf = admin_client.get(f'/admin/export/pdf/{ds}')
             assert_true(rp_pdf.status_code == 200 and rp_pdf.mimetype == 'application/pdf' and rp_pdf.data.startswith(b'%PDF'), f"Export PDF {ds} failed")
             rp_legacy = admin_client.get(f'/admin/export/{ds}')
             assert_true(rp_legacy.status_code == 200 and rp_legacy.mimetype == 'application/pdf' and rp_legacy.data.startswith(b'%PDF'), f"Legacy export route {ds} must return PDF")
+
+        r_staff_pdf = staff_client.get('/stock/pdf')
+        assert_true(r_staff_pdf.status_code == 200 and r_staff_pdf.mimetype == 'application/pdf' and r_staff_pdf.data.startswith(b'%PDF'), "Shared /stock/pdf failed for branch staff")
 
         r_smtp = admin_client.post('/admin/settings/email', data={
             'smtp_host': 'smtp.example.com',
@@ -338,6 +347,9 @@ def run_backend_suite(backend_label):
         for url in ['/admin/dashboard', '/admin/products', f'/admin/products?category={cat_id}', '/admin/products?low_stock=1', '/admin/corrections', '/admin/inventory', '/admin/users']:
             rp = admin_client.get(url)
             assert_true(rp.status_code == 200, f"Admin page failed {url}: {rp.status_code}")
+            if url == '/admin/dashboard':
+                dash_html = rp.get_data(as_text=True)
+                assert_true('Main Warehouse Stock' in dash_html and 'Branch Warehouse Stock' in dash_html and 'Total Units' in dash_html, "Admin dashboard missing Main/Branch/Total KPI cards")
 
         r_live = admin_client.get('/api/live-status')
         live_json = r_live.get_json()

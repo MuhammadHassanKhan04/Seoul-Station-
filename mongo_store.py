@@ -269,7 +269,7 @@ class MongoStore:
             'created_at': _now_str(),
         })
 
-    def list_activity_log(self, limit=150):
+    def list_activity_log(self, limit=1000):
         users = self._user_map()
         rows = [_clean(a) for a in self.db.activity_log.find({})]
         rows.sort(key=lambda a: (a.get('created_at', ''), a['id']), reverse=True)
@@ -395,7 +395,7 @@ class MongoStore:
     def get_pending_transfer_count(self):
         return self.db.stock_transfers.count_documents({'to_location': 'branch_warehouse', 'status': 'pending'})
 
-    def list_admin_notifications(self, limit=150):
+    def list_admin_notifications(self, limit=1000):
         users = self._user_map()
         prods = self._prod_map()
         transfers = {t['id']: t for t in self.db.stock_transfers.find({})}
@@ -1170,7 +1170,7 @@ class MongoStore:
     # ------------------------------------------
     # History, Invoices & Settings
     # ------------------------------------------
-    def query_history_data(self, from_date='', to_date='', category_id=None):
+    def query_history_data(self, from_date='', to_date='', category_id=None, limit=2000):
         prods = self._prod_map()
         cats = self._cat_map()
         users = self._user_map()
@@ -1199,7 +1199,7 @@ class MongoStore:
             d['_ord'] = c.get('display_order', 0)
             inv_rows.append(d)
         inv_rows.sort(key=lambda r: (r.get('date', ''), -r['_ord'], r['product_name']), reverse=True)
-        inv_rows = inv_rows[:300]
+        inv_rows = inv_rows[:int(limit)]
         for r in inv_rows:
             r.pop('_ord', None)
 
@@ -1216,7 +1216,7 @@ class MongoStore:
             d['receiver_name'] = users.get(d.get('received_by'), {}).get('name')
             tr_rows.append(d)
         tr_rows.sort(key=lambda r: (r.get('created_at', ''), r['id']), reverse=True)
-        tr_rows = tr_rows[:300]
+        tr_rows = tr_rows[:int(limit)]
 
         corr_rows = []
         for r in self.db.stock_corrections.find({}):
@@ -1230,7 +1230,7 @@ class MongoStore:
             d['creator_name'] = users.get(d.get('created_by'), {}).get('name')
             corr_rows.append(d)
         corr_rows.sort(key=lambda r: (r.get('created_at', ''), r['id']), reverse=True)
-        corr_rows = corr_rows[:300]
+        corr_rows = corr_rows[:int(limit)]
 
         batch_rows = []
         for r in self.db.stock_batches.find({}):
@@ -1244,7 +1244,7 @@ class MongoStore:
             d['creator_name'] = users.get(d.get('created_by'), {}).get('name')
             batch_rows.append(d)
         batch_rows.sort(key=lambda r: (r.get('created_at', ''), r['id']), reverse=True)
-        batch_rows = batch_rows[:300]
+        batch_rows = batch_rows[:int(limit)]
 
         short_items = self.list_products_with_stock(category_id=category_id, low_stock_only=True)
         return inv_rows, tr_rows, corr_rows, batch_rows, short_items

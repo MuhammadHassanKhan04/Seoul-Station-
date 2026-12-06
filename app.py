@@ -101,10 +101,19 @@ def load_global_state():
 
 @app.context_processor
 def inject_globals():
+    if database.USE_MONGO:
+        active_db_label = 'MongoDB Atlas (Synced)'
+    elif database.USE_POSTGRES:
+        active_db_label = 'PostgreSQL (Synced)'
+    elif database.IS_VERCEL:
+        active_db_label = 'Vercel /tmp (Temporary)'
+    else:
+        active_db_label = 'Local SQLite'
     return {
         'now': datetime.datetime.now,
         'today_date': datetime.date.today().isoformat(),
         'is_ephemeral_vercel': database.IS_VERCEL and not database.USE_EXTERNAL_DB,
+        'active_db_label': active_db_label,
     }
 
 
@@ -243,7 +252,9 @@ def admin_dashboard():
 
     low_stock_items = [p for p in all_products if p['branch_stock'] <= p['low_stock_threshold']]
     total_products = len(all_products)
-    total_units = sum(p['main_stock'] + p['branch_stock'] for p in all_products)
+    total_main_units = sum(p['main_stock'] for p in all_products)
+    total_branch_units = sum(p['branch_stock'] for p in all_products)
+    total_units = total_main_units + total_branch_units
     pending_transfers_count = store.get_pending_transfer_count()
     expiring_batches = store.get_expiring_batches(days=14, only_undismissed=False)
 
@@ -267,6 +278,8 @@ def admin_dashboard():
     return render_template(
         'admin/dashboard.html',
         total_products=total_products,
+        total_main_units=total_main_units,
+        total_branch_units=total_branch_units,
         total_units=total_units,
         low_stock_items=low_stock_items,
         expiring_batches=expiring_batches,
@@ -616,7 +629,7 @@ def admin_history():
     inventory_records, transfer_records, correction_records, batch_records, short_items = store.query_history_data(
         from_date, to_date, category_id
     )
-    activity_records = store.list_activity_log(limit=150)
+    activity_records = store.list_activity_log(limit=1000)
     smtp_cfg = store.get_smtp_config()
 
     return render_template(
@@ -648,7 +661,7 @@ def admin_history_pdf():
     inventory_records, transfer_records, correction_records, _, short_items = store.query_history_data(
         from_date, to_date, category_id
     )
-    activity_records = store.list_activity_log(limit=150)
+    activity_records = store.list_activity_log(limit=1000)
     pdf_bytes = pdf_utils.build_history_pdf(
         from_date, to_date, cat_label, short_items, inventory_records, transfer_records, correction_records, activity_records
     )
@@ -684,7 +697,7 @@ def admin_history_email_pdf():
     inventory_records, transfer_records, correction_records, _, short_items = store.query_history_data(
         from_date, to_date, category_id
     )
-    activity_records = store.list_activity_log(limit=150)
+    activity_records = store.list_activity_log(limit=1000)
     pdf_bytes = pdf_utils.build_history_pdf(
         from_date, to_date, cat_label, short_items, inventory_records, transfer_records, correction_records, activity_records
     )
@@ -734,15 +747,38 @@ def admin_export_pdf(dataset):
         from_date, to_date, category_id
     )
     products_list = store.list_products_with_stock(category_id=category_id) if dataset == 'products' else []
-    activity_records = store.list_activity_log(limit=150) if dataset in ('all', 'activity') else None
+    activity_records = store.list_activity_log(limit=1000) if dataset in ('all', 'activity') else None
+    alerts_records = store.list_admin_notifications(limit=1000) if dataset == 'alerts' else None
 
     pdf_bytes = pdf_utils.build_dataset_pdf(
         dataset, from_date, to_date, cat_label,
         short_items, inventory_records, transfer_records, correction_records,
-        batch_records, products_list, activity_records,
+        batch_records, products_list, activity_records, alerts_records,
     )
     disp = 'inline' if view_inline else 'attachment'
     filename = f"seoul_station_{dataset}_{datetime.date.today().isoformat()}.pdf"
+    return Response(
+        pdf_bytes,
+        mimetype='application/pdf',
+        headers={'Content-Disposition': f'{disp}; filename={filename}'},
+    )
+
+
+@app.route('/stock/pdf')
+@login_required
+def export_stock_pdf():
+    """Allows any signed-in staff, warehouse manager, or admin to download live Stock PDF."""
+    store = get_store()
+    category_id = request.args.get('category', type=int)
+    view_inline = request.args.get('view', type=int)
+    cat_label = store.get_category_name(category_id) if category_id else 'All'
+    products_list = store.list_products_with_stock(category_id=category_id)
+    pdf_bytes = pdf_utils.build_dataset_pdf(
+        'products', '', '', cat_label,
+        [], [], [], [], [], products_list,
+    )
+    disp = 'inline' if view_inline else 'attachment'
+    filename = f"seoul_station_stock_{datetime.date.today().isoformat()}.pdf"
     return Response(
         pdf_bytes,
         mimetype='application/pdf',
@@ -850,36 +886,47 @@ def email_invoice_pdf(inv_type, record_id):
 @admin_required
 def admin_notifications():
     store = get_store()
-    notifications = store.list_admin_notifications(limit=150)
+    notifications = store.list_admin_notifications(limit=1000)
     expiring_batches = store.get_expiring_batches(days=14, only_undismissed=False)
-    activity_logs = store.list_activity_log(limit=100)
-    unread_notifs = sum(1 for n in notifications if n['is_read'] == 0)
-    undismissed_expiry = sum(1 for b in expiring_batches if b['is_alert_dismissed'] == 0)
+    activity_logs = store.list_activity_log(limit=1000)
+    unread_notifications = [n for n in notifications if n['is_read'] == 0]
+    saved_notifications = notifications
+    unread_expiring_batches = [b for b in expiring_batches if b['is_alert_dismissed'] == 0]
+    dismissed_expiring_batches = [b for b in expiring_batches if b['is_alert_dismissed'] == 1]
+    unread_count = len(unread_notifications) + len(unread_expiring_batches)
 
     return render_template(
         'admin/notifications.html',
         notifications=notifications,
+        unread_notifications=unread_notifications,
+        saved_notifications=saved_notifications,
         expiring_batches=expiring_batches,
+        unread_expiring_batches=unread_expiring_batches,
+        dismissed_expiring_batches=dismissed_expiring_batches,
         activity_logs=activity_logs,
-        unread_count=unread_notifs + undismissed_expiry,
+        unread_count=unread_count,
     )
 
 
 @app.route('/admin/notifications/batch/<int:batch_id>/dismiss', methods=['POST'])
 @admin_required
 def admin_dismiss_expiry_alert(batch_id):
-    get_store().dismiss_batch_expiry_alert(batch_id)
+    store = get_store()
+    store.dismiss_batch_expiry_alert(batch_id)
+    unread_count = store.count_unread_admin_alerts()
     if is_ajax():
-        return jsonify({'ok': True})
+        return jsonify({'ok': True, 'unread_count': unread_count})
     return redirect(url_for('admin_notifications'))
 
 
 @app.route('/admin/notifications/<int:notif_id>/read', methods=['POST'])
 @admin_required
 def admin_notification_read(notif_id):
-    get_store().mark_notification_read(notif_id)
+    store = get_store()
+    store.mark_notification_read(notif_id)
+    unread_count = store.count_unread_admin_alerts()
     if is_ajax():
-        return jsonify({'ok': True})
+        return jsonify({'ok': True, 'unread_count': unread_count})
     return redirect(url_for('admin_notifications'))
 
 
@@ -888,8 +935,8 @@ def admin_notification_read(notif_id):
 def admin_notifications_read_all():
     get_store().mark_all_admin_notifications_read()
     if is_ajax():
-        return jsonify({'ok': True, 'message': 'All alerts marked as read.'})
-    flash("All notifications and expiry alerts marked as read.", "info")
+        return jsonify({'ok': True, 'unread_count': 0, 'message': 'All unread alerts marked as read and archived in Saved Alerts.'})
+    flash("All unread alerts marked as read and saved permanently in Saved Alerts Archive.", "info")
     return redirect(url_for('admin_notifications'))
 
 

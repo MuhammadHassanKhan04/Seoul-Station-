@@ -363,6 +363,36 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (data.ok) {
                     showToast(data.message, 'success');
                     const r1 = document.getElementById(`receive-row-${tid}`);
+                    const pastTbody = document.querySelector('#past-deliveries-table tbody');
+                    if (pastTbody && r1) {
+                        const emptyPast = pastTbody.querySelector('td[colspan]');
+                        if (emptyPast) emptyPast.closest('tr').remove();
+                        const cells = r1.querySelectorAll('td');
+                        const invTxt = cells[1] ? cells[1].textContent.trim() : `TR-${tid}`;
+                        const prodTxt = cells[2] ? cells[2].textContent.trim() : '';
+                        const catHtml = cells[3] ? cells[3].innerHTML : '';
+                        const qtyTxt = cells[4] ? cells[4].textContent.trim() : (data.quantity || '');
+                        const tr = document.createElement('tr');
+                        const statusPill = data.status === 'received'
+                            ? '<span class="pill pill-success">Received</span>'
+                            : '<span class="pill pill-danger">Not Received</span>';
+                        tr.innerHTML = `<td class="small text-muted tabular-nums">Just now</td>
+                            <td class="small fw-semibold tabular-nums"></td>
+                            <td class="fw-medium"></td>
+                            <td>${catHtml}</td>
+                            <td class="text-end fw-semibold tabular-nums"></td>
+                            <td>${statusPill}</td>
+                            <td class="small text-muted">-</td>`;
+                        tr.children[1].textContent = invTxt;
+                        tr.children[2].textContent = prodTxt;
+                        tr.children[4].textContent = qtyTxt;
+                        pastTbody.prepend(tr);
+                        const pastCountEl = document.getElementById('past-deliveries-count');
+                        if (pastCountEl) {
+                            const curN = parseInt(pastCountEl.textContent) || 0;
+                            pastCountEl.textContent = `${curN + 1} records`;
+                        }
+                    }
                     if (r1) r1.remove();
                     const r2 = document.getElementById(`banner-transfer-${tid}`);
                     if (r2) r2.remove();
@@ -504,7 +534,62 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     });
 
-    // 5. Smooth AJAX Alerts Dismiss / Mark Read
+    // 5. Smooth AJAX Alerts Dismiss / Mark Read (clears Unread list, preserves in Saved Archive)
+    function updateAlertsUiState(unreadCount, kind, notifId) {
+        const navBadge = document.getElementById('nav-alerts-badge');
+        if (navBadge) {
+            navBadge.textContent = unreadCount;
+            navBadge.classList.toggle('d-none', unreadCount === 0);
+        }
+        const tabPill = document.getElementById('unread-alerts-count');
+        if (tabPill) {
+            tabPill.textContent = unreadCount;
+            tabPill.classList.remove('pill-danger', 'pill-success');
+            tabPill.classList.add(unreadCount > 0 ? 'pill-danger' : 'pill-success');
+        }
+        if (notifId) {
+            const archiveRow = document.querySelector(`.saved-alert-row[data-notif-id="${notifId}"]`);
+            if (archiveRow) {
+                archiveRow.dataset.state = 'read';
+                const statePill = archiveRow.querySelector('.archive-state-pill');
+                if (statePill) {
+                    statePill.textContent = 'Read';
+                    statePill.classList.remove('pill-blue');
+                    statePill.classList.add('pill-neutral');
+                }
+            }
+        }
+        const expList = document.getElementById('unread-expiry-list');
+        if (expList) {
+            const remExp = expList.querySelectorAll('.alert-item').length;
+            const expPill = document.getElementById('unread-expiry-pill');
+            if (expPill) {
+                expPill.textContent = `${remExp} active`;
+                expPill.classList.remove('pill-danger', 'pill-success');
+                expPill.classList.add(remExp > 0 ? 'pill-danger' : 'pill-success');
+            }
+            if (remExp === 0 && !expList.querySelector('.unread-empty-msg')) {
+                expList.innerHTML = '<div class="text-center py-4 text-muted unread-empty-msg">No unread expiry warnings right now.</div>';
+            }
+        }
+        const notifList = document.getElementById('unread-notif-list');
+        if (notifList) {
+            const remNotif = notifList.querySelectorAll('.alert-item').length;
+            const notifPill = document.getElementById('unread-notif-pill');
+            if (notifPill) {
+                notifPill.textContent = `${remNotif} unread`;
+                notifPill.classList.remove('pill-blue', 'pill-success');
+                notifPill.classList.add(remNotif > 0 ? 'pill-blue' : 'pill-success');
+            }
+            if (remNotif === 0 && !notifList.querySelector('.unread-empty-msg')) {
+                notifList.innerHTML = '<div class="text-center py-4 text-muted unread-empty-msg">All caught up &mdash; read alerts stay permanently in the Saved Alerts Archive tab until new alerts arrive.</div>';
+            }
+        }
+        if (unreadCount === 0) {
+            document.querySelectorAll('.ajax-alert-all-form').forEach(f => f.remove());
+        }
+    }
+
     document.querySelectorAll('.ajax-dismiss-form').forEach(form => {
         form.addEventListener('submit', async function(e) {
             e.preventDefault();
@@ -515,21 +600,17 @@ document.addEventListener('DOMContentLoaded', function() {
                     headers: { 'X-Requested-With': 'XMLHttpRequest' }
                 });
                 if (data.ok) {
+                    const kind = this.dataset.alertKind || '';
+                    const notifId = this.dataset.notifId || '';
                     const item = this.closest('.alert-item');
                     if (item) {
-                        item.classList.remove('bg-light');
-                        item.style.borderLeft = '';
+                        item.remove();
                     }
-                    this.replaceWith(Object.assign(document.createElement('span'), {
-                        className: 'small text-muted',
-                        textContent: 'Done'
-                    }));
                     const navBadge = document.getElementById('nav-alerts-badge');
-                    if (navBadge) {
-                        const nxt = Math.max(0, (parseInt(navBadge.textContent) || 1) - 1);
-                        navBadge.textContent = nxt;
-                        navBadge.classList.toggle('d-none', nxt === 0);
-                    }
+                    const fallback = Math.max(0, (parseInt(navBadge ? navBadge.textContent : '1') || 1) - 1);
+                    const nextUnread = typeof data.unread_count === 'number' ? data.unread_count : fallback;
+                    updateAlertsUiState(nextUnread, kind, notifId);
+                    showToast('Alert marked read and saved in Archive.', 'success');
                 }
             } catch (err) {}
         });
@@ -546,26 +627,44 @@ document.addEventListener('DOMContentLoaded', function() {
                 });
                 if (data.ok) {
                     showToast(data.message, 'success');
-                    document.querySelectorAll('.alert-item').forEach(item => {
-                        item.classList.remove('bg-light');
-                        item.style.borderLeft = '';
+                    document.querySelectorAll('#unread-alerts-pane .alert-item').forEach(item => item.remove());
+                    document.querySelectorAll('.saved-alert-row').forEach(row => {
+                        row.dataset.state = 'read';
+                        const statePill = row.querySelector('.archive-state-pill');
+                        if (statePill) {
+                            statePill.textContent = 'Read';
+                            statePill.classList.remove('pill-blue');
+                            statePill.classList.add('pill-neutral');
+                        }
                     });
-                    document.querySelectorAll('.ajax-dismiss-form').forEach(f => {
-                        f.replaceWith(Object.assign(document.createElement('span'), {
-                            className: 'small text-muted',
-                            textContent: 'Done'
-                        }));
-                    });
-                    const navBadge = document.getElementById('nav-alerts-badge');
-                    if (navBadge) {
-                        navBadge.textContent = '0';
-                        navBadge.classList.add('d-none');
-                    }
-                    this.remove();
+                    updateAlertsUiState(0, '', '');
                 }
             } catch (err) {}
         });
     });
+
+    // 5b. Saved Alerts Archive Search & Type/State Filter + Activity Table Search
+    function filterSavedAlerts() {
+        const q = (document.getElementById('saved-alerts-search')?.value || '').trim().toLowerCase();
+        const t = document.getElementById('saved-alerts-type')?.value || '';
+        const s = document.getElementById('saved-alerts-state')?.value || '';
+        document.querySelectorAll('.saved-alert-row').forEach(row => {
+            const hay = row.dataset.search || '';
+            const rowType = row.dataset.type || '';
+            const rowState = row.dataset.state || '';
+            const matchQ = !q || hay.includes(q);
+            const matchT = !t || rowType === t;
+            const matchS = !s || rowState === s;
+            row.style.display = (matchQ && matchT && matchS) ? '' : 'none';
+        });
+    }
+    const savedSearchInput = document.getElementById('saved-alerts-search');
+    const savedTypeSelect = document.getElementById('saved-alerts-type');
+    const savedStateSelect = document.getElementById('saved-alerts-state');
+    if (savedSearchInput) savedSearchInput.addEventListener('input', filterSavedAlerts);
+    if (savedTypeSelect) savedTypeSelect.addEventListener('change', filterSavedAlerts);
+    if (savedStateSelect) savedStateSelect.addEventListener('change', filterSavedAlerts);
+    setupTableSearch('activity-search-input', 'activity-audit-table');
 
     // 6. Smooth AJAX Email PDF Modal Form
     document.querySelectorAll('.ajax-email-form').forEach(form => {

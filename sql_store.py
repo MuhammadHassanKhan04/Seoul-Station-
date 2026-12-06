@@ -111,7 +111,7 @@ class SqlStore:
         if commit:
             self.db.commit()
 
-    def list_activity_log(self, limit=150):
+    def list_activity_log(self, limit=1000):
         rows = self.db.execute("""
             SELECT al.*, u.name as user_name, u.role as user_role
             FROM activity_log al
@@ -243,7 +243,7 @@ class SqlStore:
         ).fetchone()
         return row[0] if row else 0
 
-    def list_admin_notifications(self, limit=150):
+    def list_admin_notifications(self, limit=1000):
         rows = self.db.execute("""
             SELECT n.*, u.name as sender_name, u.role as sender_role,
                    st.product_id as transfer_product_id, st.quantity,
@@ -1088,7 +1088,7 @@ class SqlStore:
     # ------------------------------------------
     # History, Invoices & Settings
     # ------------------------------------------
-    def query_history_data(self, from_date='', to_date='', category_id=None):
+    def query_history_data(self, from_date='', to_date='', category_id=None, limit=2000):
         inv_query = """
             SELECT di.*, p.name as product_name, p.sell_price, p.purchase_price,
                    c.name as category_name, u.name as creator_name
@@ -1108,7 +1108,7 @@ class SqlStore:
         if category_id:
             inv_query += " AND p.category_id = ?"
             inv_params.append(category_id)
-        inv_query += " ORDER BY di.date DESC, c.display_order, p.name LIMIT 300"
+        inv_query += f" ORDER BY di.date DESC, c.display_order, p.name LIMIT {int(limit)}"
         inventory_records = self.db.execute(inv_query, inv_params).fetchall()
 
         trans_query = """
@@ -1131,7 +1131,7 @@ class SqlStore:
         if category_id:
             trans_query += " AND p.category_id = ?"
             trans_params.append(category_id)
-        trans_query += " ORDER BY st.created_at DESC LIMIT 300"
+        trans_query += f" ORDER BY st.created_at DESC LIMIT {int(limit)}"
         transfer_records = self.db.execute(trans_query, trans_params).fetchall()
 
         corr_query = """
@@ -1152,7 +1152,7 @@ class SqlStore:
         if category_id:
             corr_query += " AND p.category_id = ?"
             corr_params.append(category_id)
-        corr_query += " ORDER BY sc.created_at DESC LIMIT 300"
+        corr_query += f" ORDER BY sc.created_at DESC LIMIT {int(limit)}"
         correction_records = self.db.execute(corr_query, corr_params).fetchall()
 
         batch_query = """
@@ -1173,7 +1173,7 @@ class SqlStore:
         if category_id:
             batch_query += " AND p.category_id = ?"
             batch_params.append(category_id)
-        batch_query += " ORDER BY sb.created_at DESC, sb.id DESC LIMIT 300"
+        batch_query += f" ORDER BY sb.created_at DESC, sb.id DESC LIMIT {int(limit)}"
         batch_records = self.db.execute(batch_query, batch_params).fetchall()
 
         short_items = self.list_products_with_stock(category_id=category_id, low_stock_only=True)

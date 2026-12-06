@@ -86,9 +86,9 @@
     {% endif %}
 
     <div class="container-xl mt-3">
-        {% if is_ephemeral_vercel and session.user_role == 'admin' %}
-        <div class="alert alert-warning py-2 px-3 small mb-2" role="alert">
-            <strong>Temporary Storage Mode (Vercel /tmp):</strong> Connect <code>MONGODB_URI</code> (MongoDB Atlas) or <code>DATABASE_URL</code> (PostgreSQL) in Vercel Environment Variables so all browsers share permanent history.
+        {% if is_ephemeral_vercel %}
+        <div class="alert alert-danger py-2 px-3 small mb-2" role="alert">
+            <strong>Warning — Vercel Temporary Storage Active (<code>/tmp</code>):</strong> Refreshing may flip between containers showing <code>0</code> stock or missing alerts until <code>MONGODB_URI</code> is added to Vercel Environment Variables (Production + Preview) and <strong>Redeployed</strong>.
         </div>
         {% endif %}
         <div id="live-sync-banner" class="alert alert-primary d-none justify-content-between align-items-center py-2 px-3 small" role="alert">
@@ -115,9 +115,13 @@
     <div id="ss-toast-container" class="toast-container position-fixed bottom-0 end-0 p-3" style="z-index: 1080;"></div>
 
     <footer class="py-3 mt-auto">
-        <div class="container-xl d-flex justify-content-between align-items-center">
+        <div class="container-xl d-flex flex-wrap justify-content-between align-items-center gap-2">
             <span>Seoul Station &mdash; Inventory System</span>
-            <span>&copy; {{ now().year if now is defined else '2026' }}</span>
+            <span class="small">
+                DB:
+                <span class="pill {% if is_ephemeral_vercel %}pill-danger{% else %}pill-success{% endif %}">{{ active_db_label }}</span>
+                &middot; &copy; {{ now().year if now is defined else '2026' }}
+            </span>
         </div>
     </footer>
 

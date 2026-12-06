@@ -6,154 +6,280 @@
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
     <div>
         <h1 class="page-title">Alerts &amp; User Activity</h1>
-        <p class="page-subtitle">Near-expiry warnings, staff shortage alerts (with stock on hand), deliveries, and all user activity.</p>
+        <p class="page-subtitle">Read alerts clear out of Active Alerts once marked read, while every alert stays permanently searchable in Saved Alerts Archive.</p>
     </div>
-    {% if unread_count > 0 %}
-    <form method="POST" action="{{ url_for('admin_notifications_read_all') }}" class="ajax-alert-all-form">
-        <button type="submit" class="btn btn-outline-secondary">Mark all read</button>
-    </form>
-    {% endif %}
-</div>
-
-<!-- Expiry Alerts -->
-<div class="card mb-4">
-    <div class="card-header d-flex justify-content-between align-items-center">
-        <span>Product Expiry Warnings (Within 14 Days)</span>
-        {% if expiring_batches %}
-        <span class="pill pill-danger">{{ expiring_batches|length }} active</span>
-        {% else %}
-        <span class="pill pill-success">None expiring</span>
+    <div class="d-flex flex-wrap gap-2">
+        <a href="{{ url_for('admin_export_pdf', dataset='alerts') }}" class="btn btn-outline-secondary">Alerts PDF</a>
+        <a href="{{ url_for('admin_export_pdf', dataset='activity') }}" class="btn btn-outline-secondary">Activity PDF</a>
+        {% if unread_count > 0 %}
+        <form method="POST" action="{{ url_for('admin_notifications_read_all') }}" class="ajax-alert-all-form">
+            <button type="submit" class="btn btn-dark">Mark all read</button>
+        </form>
         {% endif %}
     </div>
-    <div class="card-body p-0">
-        <div class="list-group list-group-flush">
-            {% for b in expiring_batches %}
-            <div class="list-group-item p-3 alert-item {% if b.is_alert_dismissed == 0 %}bg-light{% endif %}" style="{% if b.is_alert_dismissed == 0 %}border-left: 3px solid var(--ss-danger);{% endif %}">
-                <div class="d-flex justify-content-between align-items-start gap-3">
-                    <div>
-                        <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
-                            {% if b.is_expired %}
-                            <span class="pill pill-danger">EXPIRED</span>
-                            {% elif b.days_left == 0 %}
-                            <span class="pill pill-danger">EXPIRES TODAY</span>
-                            {% else %}
-                            <span class="pill pill-warning">Expires in {{ b.days_left }} day(s)</span>
-                            {% endif %}
-                            <span class="fw-semibold text-dark">{{ b.product_name }}</span>
-                            <span class="pill pill-neutral">{{ b.category_name }}</span>
-                        </div>
-                        <div class="small text-muted">
-                            <strong>{{ b.remaining_quantity }} units</strong> remaining &middot;
-                            Expiry Date: <strong class="text-dark tabular-nums">{{ b.expiry_date }}</strong> &middot;
-                            Stock on hand (Main: {{ b.main_stock }}, Branch: {{ b.branch_stock }})
-                        </div>
-                    </div>
-                    <div>
-                        {% if b.is_alert_dismissed == 0 %}
-                        <form method="POST" action="{{ url_for('admin_dismiss_expiry_alert', batch_id=b.id) }}" class="ajax-dismiss-form">
-                            <button type="submit" class="btn btn-sm btn-outline-secondary py-1 px-2">Dismiss</button>
-                        </form>
-                        {% else %}
-                        <span class="small text-muted">Dismissed</span>
-                        {% endif %}
-                    </div>
-                </div>
-            </div>
-            {% else %}
-            <div class="text-center py-4 text-muted">No active products expiring within the next 14 days.</div>
-            {% endfor %}
-        </div>
-    </div>
 </div>
 
-<!-- User & System Activity Alerts -->
-<div class="card">
-    <div class="card-header d-flex justify-content-between align-items-center">
-        <span>Staff &amp; Warehouse Manager Alerts</span>
-        <span class="pill pill-neutral">{{ notifications|length }} total</span>
-    </div>
-    <div class="card-body p-0">
-        <div class="list-group list-group-flush">
-            {% for n in notifications %}
-            <div class="list-group-item p-3 alert-item {% if not n.is_read %}bg-light{% endif %}" style="{% if not n.is_read %}border-left: 3px solid var(--ss-blue);{% endif %}">
-                <div class="d-flex justify-content-between align-items-start gap-3">
-                    <div>
-                        <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
-                            {% if n.notif_type == 'shortage' %}
-                            <span class="pill pill-danger">Shortage Alert</span>
-                            {% elif 'NOT received' in n.message %}
-                            <span class="pill pill-danger">Missing / Issue</span>
-                            {% elif n.notif_type == 'dispatch' %}
-                            <span class="pill pill-blue">Dispatch</span>
-                            {% elif n.notif_type == 'sales' %}
-                            <span class="pill pill-dark">Sales Saved</span>
-                            {% elif n.notif_type == 'delivery' %}
-                            <span class="pill pill-success">Delivery</span>
-                            {% else %}
-                            <span class="pill pill-neutral">Activity</span>
-                            {% endif %}
-                            <span class="fw-semibold text-dark">{{ n.message }}</span>
-                        </div>
-                        <div class="small text-muted">
-                            From {{ n.sender_name or 'System' }}
-                            {% if n.transfer_id %}
-                            &middot; Transfer #{{ n.transfer_id }} ({{ n.product_name }} &times; {{ n.quantity }})
-                            {% endif %}
-                            &middot; <span class="tabular-nums">{{ n.created_at[:16] }}</span>
-                        </div>
-                    </div>
-                    <div>
-                        {% if not n.is_read %}
-                        <form method="POST" action="{{ url_for('admin_notification_read', notif_id=n.id) }}" class="ajax-dismiss-form">
-                            <button type="submit" class="btn btn-sm btn-outline-secondary py-1 px-2">Mark read</button>
-                        </form>
-                        {% else %}
-                        <span class="small text-muted">Read</span>
-                        {% endif %}
-                    </div>
-                </div>
-            </div>
-            {% else %}
-            <div class="text-center py-4 text-muted">No alerts recorded yet.</div>
-            {% endfor %}
-        </div>
-    </div>
-</div>
+<!-- Tabs -->
+<ul class="nav nav-tabs mb-4" id="alertsTabs" role="tablist">
+    <li class="nav-item" role="presentation">
+        <button class="nav-link active" id="tab-unread" data-bs-toggle="tab" data-bs-target="#unread-alerts-pane" type="button" role="tab">
+            Unread Alerts
+            <span id="unread-alerts-count" class="pill {% if unread_count > 0 %}pill-danger{% else %}pill-success{% endif %} ms-1">{{ unread_count }}</span>
+        </button>
+    </li>
+    <li class="nav-item" role="presentation">
+        <button class="nav-link" id="tab-saved" data-bs-toggle="tab" data-bs-target="#saved-alerts-pane" type="button" role="tab">
+            Saved Alerts Archive
+            <span id="saved-alerts-count" class="pill pill-neutral ms-1">{{ saved_notifications|length }}</span>
+        </button>
+    </li>
+    <li class="nav-item" role="presentation">
+        <button class="nav-link" id="tab-activity" data-bs-toggle="tab" data-bs-target="#activity-feed-pane" type="button" role="tab">
+            User Activity Log
+            <span class="pill pill-neutral ms-1">{{ activity_logs|length }}</span>
+        </button>
+    </li>
+</ul>
 
-<!-- Complete Activity Audit Feed -->
-<div class="card mt-4">
-    <div class="card-header d-flex justify-content-between align-items-center">
-        <span>Complete User Activity Feed (All Logins, Sales, Receipts &amp; Edits)</span>
-        <a href="{{ url_for('admin_export_pdf', dataset='activity') }}" class="btn btn-sm btn-outline-secondary py-0 px-2">Activity PDF</a>
-    </div>
-    <div class="card-body p-0">
-        <div class="table-responsive" style="max-height: 420px;">
-            <table class="table table-hover mb-0">
-                <thead>
-                    <tr>
-                        <th>Time</th>
-                        <th>User</th>
-                        <th>Role</th>
-                        <th>Action</th>
-                        <th>Details</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for a in activity_logs %}
-                    <tr>
-                        <td class="small text-muted tabular-nums">{{ a.created_at[:16] }}</td>
-                        <td class="fw-medium">{{ a.user_name }}</td>
-                        <td><span class="pill pill-neutral">{{ a.user_role }}</span></td>
-                        <td><span class="pill pill-blue">{{ a.action }}</span></td>
-                        <td class="small">{{ a.details }}</td>
-                    </tr>
+<div class="tab-content">
+    <!-- Tab 1: Unread Alerts Only -->
+    <div class="tab-pane fade show active" id="unread-alerts-pane" role="tabpanel">
+        <!-- Unread Expiry Warnings -->
+        <div class="card mb-4">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span>Active Expiry Warnings (Within 14 Days)</span>
+                <span id="unread-expiry-pill" class="pill {% if unread_expiring_batches %}pill-danger{% else %}pill-success{% endif %}">
+                    {{ unread_expiring_batches|length }} active
+                </span>
+            </div>
+            <div class="card-body p-0">
+                <div class="list-group list-group-flush" id="unread-expiry-list">
+                    {% for b in unread_expiring_batches %}
+                    <div class="list-group-item p-3 alert-item bg-light" style="border-left: 3px solid var(--ss-danger);" data-alert-kind="expiry">
+                        <div class="d-flex justify-content-between align-items-start gap-3">
+                            <div>
+                                <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                                    {% if b.is_expired %}
+                                    <span class="pill pill-danger">EXPIRED</span>
+                                    {% elif b.days_left == 0 %}
+                                    <span class="pill pill-danger">EXPIRES TODAY</span>
+                                    {% else %}
+                                    <span class="pill pill-warning">Expires in {{ b.days_left }} day(s)</span>
+                                    {% endif %}
+                                    <span class="fw-semibold text-dark">{{ b.product_name }}</span>
+                                    <span class="pill pill-neutral">{{ b.category_name }}</span>
+                                </div>
+                                <div class="small text-muted">
+                                    <strong>{{ b.remaining_quantity }} units</strong> remaining &middot;
+                                    Expiry Date: <strong class="text-dark tabular-nums">{{ b.expiry_date }}</strong> &middot;
+                                    Stock on hand (Main: {{ b.main_stock }}, Branch: {{ b.branch_stock }})
+                                </div>
+                            </div>
+                            <div>
+                                <form method="POST" action="{{ url_for('admin_dismiss_expiry_alert', batch_id=b.id) }}" class="ajax-dismiss-form" data-alert-kind="expiry">
+                                    <button type="submit" class="btn btn-sm btn-outline-secondary py-1 px-2">Dismiss</button>
+                                </form>
+                            </div>
+                        </div>
+                    </div>
                     {% else %}
-                    <tr>
-                        <td colspan="5" class="text-center py-4 text-muted">No user activity logged yet.</td>
-                    </tr>
+                    <div class="text-center py-4 text-muted unread-empty-msg">No unread expiry warnings right now.</div>
                     {% endfor %}
-                </tbody>
-            </table>
+                </div>
+            </div>
+        </div>
+
+        <!-- Unread Staff & Warehouse Alerts -->
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span>New Unread Staff &amp; Warehouse Alerts</span>
+                <span id="unread-notif-pill" class="pill {% if unread_notifications %}pill-blue{% else %}pill-success{% endif %}">
+                    {{ unread_notifications|length }} unread
+                </span>
+            </div>
+            <div class="card-body p-0">
+                <div class="list-group list-group-flush" id="unread-notif-list">
+                    {% for n in unread_notifications %}
+                    <div class="list-group-item p-3 alert-item bg-light" style="border-left: 3px solid var(--ss-blue);" data-alert-kind="notif" data-notif-id="{{ n.id }}">
+                        <div class="d-flex justify-content-between align-items-start gap-3">
+                            <div>
+                                <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                                    {% if n.notif_type == 'shortage' %}
+                                    <span class="pill pill-danger">Shortage Alert</span>
+                                    {% elif 'NOT received' in n.message %}
+                                    <span class="pill pill-danger">Missing / Issue</span>
+                                    {% elif n.notif_type == 'dispatch' %}
+                                    <span class="pill pill-blue">Dispatch</span>
+                                    {% elif n.notif_type == 'sales' %}
+                                    <span class="pill pill-dark">Sales Saved</span>
+                                    {% elif n.notif_type == 'delivery' %}
+                                    <span class="pill pill-success">Delivery</span>
+                                    {% else %}
+                                    <span class="pill pill-neutral">Activity</span>
+                                    {% endif %}
+                                    <span class="fw-semibold text-dark">{{ n.message }}</span>
+                                </div>
+                                <div class="small text-muted">
+                                    From {{ n.sender_name or 'System' }}
+                                    {% if n.transfer_id %}
+                                    &middot; Transfer #{{ n.transfer_id }} ({{ n.product_name }} &times; {{ n.quantity }})
+                                    {% endif %}
+                                    &middot; <span class="tabular-nums">{{ n.created_at[:16] }}</span>
+                                </div>
+                            </div>
+                            <div>
+                                <form method="POST" action="{{ url_for('admin_notification_read', notif_id=n.id) }}" class="ajax-dismiss-form" data-alert-kind="notif" data-notif-id="{{ n.id }}">
+                                    <button type="submit" class="btn btn-sm btn-outline-secondary py-1 px-2">Mark read</button>
+                                </form>
+                            </div>
+                        </div>
+                    </div>
+                    {% else %}
+                    <div class="text-center py-4 text-muted unread-empty-msg">All caught up &mdash; read alerts stay permanently in the Saved Alerts Archive tab until new alerts arrive.</div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Tab 2: Permanent Saved Alerts Archive -->
+    <div class="tab-pane fade" id="saved-alerts-pane" role="tabpanel">
+        <div class="card mb-4">
+            <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <span>All Saved Alerts History (Never Deleted)</span>
+                <div class="d-flex flex-wrap gap-2">
+                    <input type="text" id="saved-alerts-search" class="form-control form-control-sm" style="width: 240px;" placeholder="Search message, product, user, date...">
+                    <select id="saved-alerts-type" class="form-select form-select-sm" style="width: 150px;">
+                        <option value="">All Types</option>
+                        <option value="sales">Sales Saved</option>
+                        <option value="shortage">Shortage Alert</option>
+                        <option value="delivery">Delivery</option>
+                        <option value="dispatch">Dispatch</option>
+                        <option value="activity">Activity</option>
+                    </select>
+                    <select id="saved-alerts-state" class="form-select form-select-sm" style="width: 130px;">
+                        <option value="">All States</option>
+                        <option value="unread">Unread</option>
+                        <option value="read">Read</option>
+                    </select>
+                </div>
+            </div>
+            <div class="card-body p-0">
+                <div class="list-group list-group-flush" id="saved-alerts-list">
+                    {% for n in saved_notifications %}
+                    <div class="list-group-item p-3 saved-alert-row"
+                         data-notif-id="{{ n.id }}"
+                         data-type="{{ n.notif_type or 'activity' }}"
+                         data-state="{{ 'unread' if not n.is_read else 'read' }}"
+                         data-search="{{ (n.message or '')|lower }} {{ (n.sender_name or '')|lower }} {{ (n.product_name or '')|lower }} {{ (n.created_at or '')|lower }} {{ n.transfer_id or '' }}">
+                        <div class="d-flex justify-content-between align-items-start gap-3">
+                            <div>
+                                <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                                    {% if n.notif_type == 'shortage' %}
+                                    <span class="pill pill-danger">Shortage Alert</span>
+                                    {% elif 'NOT received' in n.message %}
+                                    <span class="pill pill-danger">Missing / Issue</span>
+                                    {% elif n.notif_type == 'dispatch' %}
+                                    <span class="pill pill-blue">Dispatch</span>
+                                    {% elif n.notif_type == 'sales' %}
+                                    <span class="pill pill-dark">Sales Saved</span>
+                                    {% elif n.notif_type == 'delivery' %}
+                                    <span class="pill pill-success">Delivery</span>
+                                    {% else %}
+                                    <span class="pill pill-neutral">Activity</span>
+                                    {% endif %}
+                                    <span class="fw-semibold text-dark">{{ n.message }}</span>
+                                </div>
+                                <div class="small text-muted">
+                                    From {{ n.sender_name or 'System' }}
+                                    {% if n.transfer_id %}
+                                    &middot; Transfer #{{ n.transfer_id }} ({{ n.product_name }} &times; {{ n.quantity }})
+                                    {% endif %}
+                                    &middot; <span class="tabular-nums">{{ n.created_at[:16] }}</span>
+                                </div>
+                            </div>
+                            <div>
+                                <span class="archive-state-pill pill {% if not n.is_read %}pill-blue{% else %}pill-neutral{% endif %}">
+                                    {{ 'Unread' if not n.is_read else 'Read' }}
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+                    {% else %}
+                    <div class="text-center py-4 text-muted">No alerts recorded yet.</div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+
+        {% if dismissed_expiring_batches %}
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span>Dismissed Expiry Warnings Archive</span>
+                <span class="pill pill-neutral">{{ dismissed_expiring_batches|length }} archived</span>
+            </div>
+            <div class="card-body p-0">
+                <div class="list-group list-group-flush">
+                    {% for b in dismissed_expiring_batches %}
+                    <div class="list-group-item p-3">
+                        <div class="d-flex justify-content-between align-items-start gap-3">
+                            <div>
+                                <span class="fw-semibold text-dark">{{ b.product_name }}</span>
+                                <span class="pill pill-neutral ms-1">{{ b.category_name }}</span>
+                                <div class="small text-muted mt-1">
+                                    {{ b.remaining_quantity }} units remaining &middot; Expiry Date: {{ b.expiry_date }}
+                                </div>
+                            </div>
+                            <span class="pill pill-neutral">Dismissed</span>
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+        {% endif %}
+    </div>
+
+    <!-- Tab 3: Complete User Activity Audit Feed -->
+    <div class="tab-pane fade" id="activity-feed-pane" role="tabpanel">
+        <div class="card">
+            <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <span>Complete User Activity Feed ({{ activity_logs|length }} events)</span>
+                <div class="d-flex align-items-center gap-2">
+                    <input type="text" id="activity-search-input" class="form-control form-control-sm" style="width: 220px;" placeholder="Filter activity...">
+                    <a href="{{ url_for('admin_export_pdf', dataset='activity') }}" class="btn btn-sm btn-outline-secondary py-1 px-2">Activity PDF</a>
+                </div>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive" style="max-height: 520px;">
+                    <table class="table table-hover mb-0" id="activity-audit-table">
+                        <thead>
+                            <tr>
+                                <th>Time</th>
+                                <th>User</th>
+                                <th>Role</th>
+                                <th>Action</th>
+                                <th>Details</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for a in activity_logs %}
+                            <tr>
+                                <td class="small text-muted tabular-nums">{{ a.created_at[:16] }}</td>
+                                <td class="fw-medium">{{ a.user_name }}</td>
+                                <td><span class="pill pill-neutral">{{ a.user_role }}</span></td>
+                                <td><span class="pill pill-blue">{{ a.action }}</span></td>
+                                <td class="small">{{ a.details }}</td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="5" class="text-center py-4 text-muted">No user activity logged yet.</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
         </div>
     </div>
 </div>

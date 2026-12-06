@@ -8,7 +8,8 @@
         <h1 class="page-title">Admin Overview</h1>
         <p class="page-subtitle">Main and Branch warehouse levels, expiry alerts, and dispatches.</p>
     </div>
-    <div class="d-flex gap-2">
+    <div class="d-flex flex-wrap gap-2">
+        <a href="{{ url_for('admin_export_pdf', dataset='products') }}" class="btn btn-outline-secondary">Download Stock PDF</a>
         <a href="{{ url_for('admin_products') }}" class="btn btn-outline-secondary">Add Main Stock</a>
         <a href="{{ url_for('admin_transfer') }}" class="btn btn-primary">Dispatch to Branch</a>
     </div>
@@ -16,28 +17,42 @@
 
 <!-- KPI Row -->
 <div class="row g-3 mb-4">
-    <div class="col-6 col-lg-3">
+    <div class="col-6 col-md-4">
+        <div class="card kpi-card">
+            <div class="kpi-label">Main Warehouse Stock</div>
+            <div class="kpi-value">{{ total_main_units }}</div>
+            <div class="kpi-meta">Units in main storage</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-4">
+        <div class="card kpi-card">
+            <div class="kpi-label">Branch Warehouse Stock</div>
+            <div class="kpi-value">{{ total_branch_units }}</div>
+            <div class="kpi-meta">Units currently at branch</div>
+        </div>
+    </div>
+    <div class="col-12 col-md-4">
         <div class="card kpi-card">
             <div class="kpi-label">Total Units</div>
             <div class="kpi-value">{{ total_units }}</div>
-            <div class="kpi-meta">{{ total_products }} active products</div>
+            <div class="kpi-meta">{{ total_products }} active products (Main + Branch)</div>
         </div>
     </div>
-    <div class="col-6 col-lg-3">
+    <div class="col-6 col-md-4">
         <div class="card kpi-card">
             <div class="kpi-label">Low Stock</div>
             <div class="kpi-value {% if low_stock_items %}text-danger{% endif %}">{{ low_stock_items|length }}</div>
             <div class="kpi-meta">&le; 20 units at branch</div>
         </div>
     </div>
-    <div class="col-6 col-lg-3">
+    <div class="col-6 col-md-4">
         <div class="card kpi-card">
             <div class="kpi-label">Expiring Soon</div>
             <div class="kpi-value {% if expiring_batches %}text-danger{% endif %}">{{ expiring_batches|length }}</div>
             <div class="kpi-meta">Within 14 days</div>
         </div>
     </div>
-    <div class="col-6 col-lg-3">
+    <div class="col-12 col-md-4">
         <div class="card kpi-card">
             <div class="kpi-label">Pending Receipts</div>
             <div class="kpi-value" style="color: var(--ss-blue);">{{ pending_transfers_count }}</div>
