@@ -39,13 +39,20 @@ class SqlStore:
         return self.db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
 
     def ensure_ephemeral_user(self, user_id, name, email, role):
+        clean_email = (email or '').lower().strip()
+        if not clean_email:
+            return None
+        existing = self.get_user_by_email(clean_email)
+        if existing:
+            return existing
+        safe_role = role if role in ('admin', 'dispatcher', 'user') else 'user'
         self.db.execute(
             """INSERT OR IGNORE INTO users (id, name, email, password_hash, role, is_active)
                VALUES (?, ?, ?, '', ?, 1)""",
-            (user_id, name, email, role),
+            (user_id, name or 'Staff', clean_email, safe_role),
         )
         self.db.commit()
-        return self.get_user_by_id(user_id)
+        return self.get_user_by_email(clean_email) or self.get_user_by_id(user_id)
 
     def list_users(self):
         return self.db.execute(

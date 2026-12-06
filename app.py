@@ -18,6 +18,10 @@ import pdf_utils
 
 app = Flask(__name__)
 app.secret_key = os.environ.get('SECRET_KEY', 'seoul-station-super-secret-key-2026')
+app.config['PERMANENT_SESSION_LIFETIME'] = datetime.timedelta(days=30)
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+app.config['SESSION_COOKIE_SECURE'] = database.IS_VERCEL
 
 DB_PATH = database.DB_PATH
 
@@ -65,15 +69,21 @@ def load_global_state():
         return
 
     if 'user_id' in session:
+        session.permanent = True
         store = get_store()
+        session_email = (session.get('user_email') or '').strip().lower()
         user_exists = store.get_user_by_id(session['user_id'])
+        if user_exists and session_email and (user_exists['email'] or '').lower() != session_email:
+            user_exists = store.get_user_by_email(session_email)
+        if not user_exists and session_email:
+            user_exists = store.get_user_by_email(session_email)
 
         if not user_exists:
-            if database.IS_VERCEL and not database.USE_EXTERNAL_DB and session.get('user_email'):
+            if database.IS_VERCEL and not database.USE_EXTERNAL_DB and session_email:
                 user_exists = store.ensure_ephemeral_user(
                     session['user_id'],
                     session.get('user_name', 'Staff'),
-                    session.get('user_email'),
+                    session_email,
                     session.get('user_role', 'user'),
                 )
             else:
@@ -88,6 +98,7 @@ def load_global_state():
                 return jsonify({'ok': False, 'error': 'Account inactive. Please sign in again.'}), 401
             return redirect(url_for('login'))
 
+        session['user_id'] = user_exists['id']
         session['user_role'] = user_exists['role']
 
         if user_exists['role'] == 'admin':
@@ -196,6 +207,7 @@ def login():
                 flash("Your account has been deactivated. Contact Admin.", "danger")
                 return render_template('login.html')
 
+            session.permanent = True
             session['user_id'] = user['id']
             session['user_name'] = user['name']
             session['user_email'] = user['email']

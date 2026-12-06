@@ -403,6 +403,12 @@ def run_backend_suite(backend_label):
         assert_true(admin_client.get('/api/transfers').status_code == 200, "Transfers JSON API failed")
         assert_true(staff_client.get('/api/pending-transfers').status_code == 200, "Pending transfers JSON API failed")
 
+        # Refresh sign-out regression: mismatched user_id in session must recover via user_email instead of signing out
+        with staff_client.session_transaction() as sess:
+            sess['user_id'] = 999999
+        r_keep_session = staff_client.get('/user/dashboard')
+        assert_true(r_keep_session.status_code == 200, f"Refresh session recovery failed: {r_keep_session.status_code}")
+
         with ss_app.app.app_context():
             staff_user = database.get_store().get_user_by_email('test_staff@seoulstation.com')
             staff_id = staff_user['id']
