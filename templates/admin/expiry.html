@@ -1,0 +1,276 @@
+{% extends "base.html" %}
+
+{% block title %}Expiry Stock Tracker{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="page-title">Expiry Stock &amp; Multi-Batch Tracker</h1>
+        <p class="page-subtitle">Track multiple expiry dates per product (e.g. 4&ndash;7 batches), see remaining Main stock per expiry, and dispatch Earliest Expiry First (FEFO).</p>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        <a href="{{ url_for('admin_transfer') }}" class="btn btn-outline-secondary">Dispatch (FEFO)</a>
+        <button class="btn btn-primary" type="button" data-bs-toggle="collapse" data-bs-target="#multiExpiryBuilder" aria-expanded="true">
+            + Add Expiry Batches
+        </button>
+    </div>
+</div>
+
+<!-- Add Multiple Expiry Dates Card -->
+<div class="collapse show mb-4" id="multiExpiryBuilder">
+    <div class="card">
+        <div class="card-header d-flex justify-content-between align-items-center">
+            <span>Add Product Stock with Multiple Expiry Dates</span>
+            <span class="pill pill-blue">Unlimited Expiry Rows Supported</span>
+        </div>
+        <div class="card-body">
+            <form method="POST" action="{{ url_for('admin_expiry_add') }}" id="multi-expiry-form">
+                <div class="row g-3 mb-3">
+                    <div class="col-md-5">
+                        <label class="form-label">Product</label>
+                        <select name="product_id" id="expiry-product-select" class="form-select" required>
+                            <option value="" disabled selected>Select product</option>
+                            {% for p in products %}
+                            {% set m_batches = main_batches_map.get(p.id, []) %}
+                            {% set batched_sum = m_batches | sum(attribute='main_remaining') %}
+                            <option value="{{ p.id }}"
+                                    data-main="{{ p.main_stock }}"
+                                    data-batched="{{ batched_sum }}"
+                                    data-purchase="{{ p.purchase_price or 0 }}"
+                                    data-sell="{{ p.sell_price or 0 }}">
+                                {{ p.name }} ({{ p.category_name }}) &mdash; Main: {{ p.main_stock }} | Batched: {{ batched_sum }}
+                            </option>
+                            {% endfor %}
+                        </select>
+                        <div class="form-text d-none" id="expiry-stock-hint"></div>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label">Stock Mode</label>
+                        <select name="assign_existing_only" id="expiry-assign-mode" class="form-select">
+                            <option value="0" selected>Add New Stock to Main</option>
+                            <option value="1">Split Existing Unbatched Stock</option>
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label">Purchase / pc</label>
+                        <input type="number" step="0.01" min="0" name="purchase_price" id="expiry-purchase-input" class="form-control" value="0">
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label">Sell / pc</label>
+                        <input type="number" step="0.01" min="0" name="sell_price" id="expiry-sell-input" class="form-control" value="0">
+                    </div>
+                </div>
+
+                <div class="border rounded p-3 bg-light mb-3">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <span class="fw-semibold small text-dark">Expiry Date Batches (add as many expiry dates as this product has)</span>
+                        <button type="button" class="btn btn-sm btn-outline-primary" id="add-expiry-row-btn">+ Add Expiry Date Row</button>
+                    </div>
+                    <div id="expiry-rows-container" class="d-flex flex-column gap-2">
+                        <div class="row g-2 align-items-center expiry-entry-row">
+                            <div class="col-sm-4">
+                                <input type="date" name="expiry_date[]" class="form-control form-control-sm" required>
+                            </div>
+                            <div class="col-sm-3">
+                                <input type="number" name="quantity[]" class="form-control form-control-sm expiry-row-qty" placeholder="Qty (pcs)" min="1" required>
+                            </div>
+                            <div class="col-sm-4">
+                                <input type="text" class="form-control form-control-sm expiry-row-note" placeholder="Batch note (optional)">
+                            </div>
+                            <div class="col-sm-1 text-end">
+                                <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 remove-expiry-row-btn" title="Remove row">&times;</button>
+                            </div>
+                        </div>
+                        <div class="row g-2 align-items-center expiry-entry-row">
+                            <div class="col-sm-4">
+                                <input type="date" name="expiry_date[]" class="form-control form-control-sm">
+                            </div>
+                            <div class="col-sm-3">
+                                <input type="number" name="quantity[]" class="form-control form-control-sm expiry-row-qty" placeholder="Qty (pcs)" min="1">
+                            </div>
+                            <div class="col-sm-4">
+                                <input type="text" class="form-control form-control-sm expiry-row-note" placeholder="Batch note (optional)">
+                            </div>
+                            <div class="col-sm-1 text-end">
+                                <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 remove-expiry-row-btn" title="Remove row">&times;</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="d-flex justify-content-between align-items-center mt-2 pt-2 border-top small">
+                        <span class="text-muted">Batches automatically sort earliest expiry first (FEFO) when dispatching.</span>
+                        <span class="fw-semibold text-dark">Total Units Entering: <span id="expiry-total-units" class="tabular-nums">0</span></span>
+                    </div>
+                </div>
+
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+                    <input type="text" name="notes" class="form-control" style="max-width: 420px;" placeholder="General note (optional, e.g. Supplier shipment)">
+                    <button type="submit" class="btn btn-primary">Save All Expiry Batches</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- Filters -->
+<div class="card mb-4">
+    <div class="card-body py-2 px-3">
+        <form method="GET" action="{{ url_for('admin_expiry') }}" class="row g-2 align-items-center">
+            <div class="col-lg-6">
+                <ul class="nav filter-pills mb-0">
+                    <li class="nav-item">
+                        <a class="nav-link {% if status_filter == 'active' %}active{% endif %}"
+                           href="{{ url_for('admin_expiry', status='active', category=selected_category, search=search) }}">Active Batches</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if status_filter == 'main' %}active{% endif %}"
+                           href="{{ url_for('admin_expiry', status='main', category=selected_category, search=search) }}">In Main Warehouse</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if status_filter == 'soon' %}active{% endif %}"
+                           href="{{ url_for('admin_expiry', status='soon', category=selected_category, search=search) }}">Expiring &le; 14d</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if status_filter == 'all' %}active{% endif %}"
+                           href="{{ url_for('admin_expiry', status='all', category=selected_category, search=search) }}">All History</a>
+                    </li>
+                </ul>
+            </div>
+            <div class="col-md-3">
+                <select name="category" class="form-select form-select-sm" onchange="this.form.submit()">
+                    <option value="">All Categories</option>
+                    {% for c in categories %}
+                    <option value="{{ c.id }}" {% if selected_category == c.id %}selected{% endif %}>{{ c.name }}</option>
+                    {% endfor %}
+                </select>
+                <input type="hidden" name="status" value="{{ status_filter }}">
+            </div>
+            <div class="col-md-3 d-flex gap-1">
+                <input type="text" name="search" id="expiry-filter-search" class="form-control form-control-sm" value="{{ search }}" placeholder="Search product...">
+                <button type="submit" class="btn btn-sm btn-outline-secondary">Filter</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Grouped Product Expiry Breakdown -->
+{% for grp in expiry_groups %}
+<div class="card mb-4 expiry-product-card">
+    <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div class="d-flex flex-wrap align-items-center gap-2">
+            <span class="fw-bold text-dark">{{ grp.product_name }}</span>
+            <span class="pill pill-neutral">{{ grp.category_name }}</span>
+            <span class="pill pill-blue">Main Total: {{ grp.main_stock }}</span>
+            <span class="pill pill-neutral">Branch: {{ grp.branch_stock }}</span>
+            <span class="pill pill-neutral">{{ grp.batches|length }} batch(es)</span>
+        </div>
+        <div class="d-flex gap-2">
+            <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2"
+                    onclick="selectExpiryProduct({{ grp.product_id }})">+ Add Expiry</button>
+            {% if grp.main_stock > 0 %}
+            <a href="{{ url_for('admin_transfer', product_id=grp.product_id) }}" class="btn btn-sm btn-primary py-0 px-2">Dispatch FEFO</a>
+            {% endif %}
+        </div>
+    </div>
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table table-hover mb-0">
+                <thead>
+                    <tr>
+                        <th>FEFO Priority</th>
+                        <th>Expiry Date</th>
+                        <th>Status</th>
+                        <th class="text-end">Added Qty</th>
+                        <th class="text-end">Left in Main</th>
+                        <th class="text-end">Dispatched / Used</th>
+                        <th>Invoice #</th>
+                        <th>Notes</th>
+                        <th class="text-end">Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for b in grp.batches %}
+                    <tr class="{% if b.is_next_fefo %}table-primary bg-opacity-10{% endif %}">
+                        <td>
+                            {% if b.is_next_fefo %}
+                            <span class="pill pill-blue">Dispatch 1st (FEFO)</span>
+                            {% elif b.main_remaining > 0 %}
+                            <span class="pill pill-neutral">Queued (#{{ loop.index }})</span>
+                            {% else %}
+                            <span class="text-muted small">Cleared from Main</span>
+                            {% endif %}
+                        </td>
+                        <td class="fw-semibold tabular-nums">{{ b.expiry_date }}</td>
+                        <td>
+                            {% if b.days_left < 0 %}
+                            <span class="pill pill-danger">Expired ({{ -b.days_left }}d ago)</span>
+                            {% elif b.days_left <= 14 %}
+                            <span class="pill pill-warning">{{ b.days_left }}d left</span>
+                            {% else %}
+                            <span class="pill pill-success">{{ b.days_left }}d left</span>
+                            {% endif %}
+                        </td>
+                        <td class="text-end tabular-nums text-muted">{{ b.quantity_added }}</td>
+                        <td class="text-end tabular-nums fw-bold">{{ b.main_remaining }}</td>
+                        <td class="text-end tabular-nums text-muted">{{ b.dispatched_qty }}</td>
+                        <td class="small tabular-nums">
+                            <a href="{{ url_for('view_invoice', inv_type='batch', record_id=b.id) }}" class="text-decoration-none fw-medium">{{ b.invoice_number }}</a>
+                        </td>
+                        <td class="small text-muted">{{ b.notes or '-' }}</td>
+                        <td class="text-end text-nowrap">
+                            <div class="d-inline-flex gap-1">
+                                <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2"
+                                        data-bs-toggle="modal" data-bs-target="#editBatchModal{{ b.id }}">Edit</button>
+                                {% if b.main_remaining > 0 %}
+                                <a href="{{ url_for('admin_transfer', product_id=grp.product_id, batch_id=b.id) }}"
+                                   class="btn btn-sm btn-outline-primary py-0 px-2">Dispatch Batch</a>
+                                {% endif %}
+                            </div>
+
+                            <!-- Edit Batch Modal -->
+                            <div class="modal fade text-start" id="editBatchModal{{ b.id }}" tabindex="-1">
+                                <div class="modal-dialog">
+                                    <div class="modal-content">
+                                        <form method="POST" action="{{ url_for('admin_expiry_edit', batch_id=b.id) }}">
+                                            <div class="modal-header">
+                                                <h5 class="modal-title h6 fw-bold">Edit Expiry Batch &mdash; {{ grp.product_name }}</h5>
+                                                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                                            </div>
+                                            <div class="modal-body">
+                                                <div class="mb-3">
+                                                    <label class="form-label">Expiry Date</label>
+                                                    <input type="date" name="expiry_date" class="form-control" value="{{ b.expiry_date }}" required>
+                                                </div>
+                                                <div class="mb-3">
+                                                    <label class="form-label">Left in Main Warehouse (Units)</label>
+                                                    <input type="number" name="main_remaining" class="form-control" min="0" value="{{ b.main_remaining }}" required>
+                                                    <div class="form-text">Changing this adjusts Main Warehouse stock accordingly.</div>
+                                                </div>
+                                                <div class="mb-2">
+                                                    <label class="form-label">Notes</label>
+                                                    <input type="text" name="notes" class="form-control" value="{{ b.notes }}">
+                                                </div>
+                                            </div>
+                                            <div class="modal-footer">
+                                                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                                                <button type="submit" class="btn btn-primary">Save Changes</button>
+                                            </div>
+                                        </form>
+                                    </div>
+                                </div>
+                            </div>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% else %}
+<div class="card">
+    <div class="card-body text-center py-5 text-muted">
+        No expiry batches match this filter yet. Use the form above to add stock with 1 or multiple expiry dates!
+    </div>
+</div>
+{% endfor %}
+{% endblock %}

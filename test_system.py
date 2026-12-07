@@ -409,6 +409,89 @@ def run_backend_suite(backend_label):
         r_keep_session = staff_client.get('/user/dashboard')
         assert_true(r_keep_session.status_code == 200, f"Refresh session recovery failed: {r_keep_session.status_code}")
 
+        print(f"[{backend_label}] 8. Multi-Expiry Batches, FEFO Dispatch, Multi-Product Transfer & Combined Invoice...")
+        # Add 4 different expiry dates at once for prod_id + 1 expiry for a 2nd seeded product
+        r_exp_page = admin_client.get('/admin/expiry')
+        assert_true(r_exp_page.status_code == 200 and 'Expiry Stock' in r_exp_page.get_data(as_text=True), "GET /admin/expiry failed")
+
+        exp_entries = [
+            {'expiry_date': '2027-03-10', 'quantity': 10, 'notes': 'Earliest batch'},
+            {'expiry_date': '2027-07-11', 'quantity': 20, 'notes': 'Second batch'},
+            {'expiry_date': '2027-09-15', 'quantity': 30, 'notes': 'Third batch'},
+            {'expiry_date': '2027-12-01', 'quantity': 40, 'notes': 'Latest batch'},
+        ]
+        r_multi_exp = admin_client.post('/admin/expiry/add', json={
+            'product_id': prod_id,
+            'entries': exp_entries,
+            'notes': '4-batch shipment',
+        }, headers={'X-Requested-With': 'XMLHttpRequest'})
+        mexp_json = r_multi_exp.get_json()
+        assert_true(r_multi_exp.status_code == 200 and mexp_json['ok'] and mexp_json['data']['total_quantity'] == 100, f"Multi-expiry add failed: {mexp_json}")
+
+        # Pick a 2nd active product to test unlimited multi-product dispatch
+        with ss_app.app.app_context():
+            st_ref = database.get_store()
+            second_prod = next(p for p in st_ref.list_products_with_stock() if p['id'] != prod_id)
+            prod2_id = second_prod['id']
+            # Clear earlier batches on prod_id first via correction? Better: inspect exact current main_batches on prod_id
+            m_batches_before = st_ref.get_main_batches_by_product().get(prod_id, [])
+            b_earliest = next(b for b in m_batches_before if b['expiry_date'] == near_expiry or b['expiry_date'] == '2027-03-10')
+            earliest_date = m_batches_before[0]['expiry_date']
+
+        # Edit one batch expiry date & quantity
+        r_edit_b = admin_client.post(f"/admin/expiry/edit/{m_batches_before[-1]['id']}", data={
+            'expiry_date': '2027-12-15',
+            'main_remaining': '35',
+            'notes': 'Adjusted last batch',
+        }, follow_redirects=True)
+        assert_true(r_edit_b.status_code == 200, "Edit expiry batch failed")
+
+        # Add stock to prod2_id
+        r_add2 = admin_client.post('/admin/expiry/add', json={
+            'product_id': prod2_id,
+            'entries': [{'expiry_date': '2027-06-01', 'quantity': 25}],
+            'notes': 'Prod 2 batch',
+        }, headers={'X-Requested-With': 'XMLHttpRequest'})
+        assert_true(r_add2.status_code == 200 and r_add2.get_json()['ok'], "Prod 2 expiry add failed")
+
+        # Test atomic rollback on multi-product dispatch when 1 item is over-stock
+        r_fail_multi = disp_client.post('/dispatcher/transfer', json={
+            'items': [
+                {'product_id': prod_id, 'quantity': 15},
+                {'product_id': prod2_id, 'quantity': 999},
+            ],
+            'notes': 'Should rollback cleanly',
+        }, headers={'X-Requested-With': 'XMLHttpRequest'})
+        assert_true(r_fail_multi.status_code == 400 and not r_fail_multi.get_json()['ok'], "Multi-dispatch should rollback on insufficient stock")
+
+        # Verify prod_id earliest batch wasn't touched during rolled-back multi-dispatch, then dispatch BOTH products (FEFO on prod_id!)
+        r_ok_multi = disp_client.post('/dispatcher/transfer', json={
+            'items': [
+                {'product_id': prod_id, 'quantity': 15},
+                {'product_id': prod2_id, 'quantity': 12},
+            ],
+            'notes': 'Multi-item FEFO truck',
+        }, headers={'X-Requested-With': 'XMLHttpRequest'})
+        ok_multi_json = r_ok_multi.get_json()
+        assert_true(r_ok_multi.status_code == 200 and ok_multi_json['ok'] and ok_multi_json['data']['count'] == 2, f"Multi-dispatch failed: {ok_multi_json}")
+        grp_code = ok_multi_json['data']['dispatch_group']
+        d0 = ok_multi_json['data']['dispatches'][0]
+        assert_true(earliest_date in (d0.get('expiry_summary') or ''), f"Expected earliest expiry {earliest_date} in FEFO breakdown, got {d0.get('expiry_summary')}")
+
+        # Combined Dispatch Group Invoice HTML + PDF (Sell-only, no Seoul Station branding)
+        r_grp_html = admin_client.get(f'/invoice/group/{grp_code}')
+        grp_html = r_grp_html.get_data(as_text=True)
+        assert_true(r_grp_html.status_code == 200 and grp_code in grp_html and second_prod['name'] in grp_html, "Combined group invoice HTML invalid")
+        r_grp_pdf = admin_client.get(f'/invoice/group/{grp_code}/pdf')
+        assert_true(r_grp_pdf.status_code == 200 and r_grp_pdf.data.startswith(b'%PDF'), "Combined group invoice PDF invalid")
+        grp_pdf_txt = _pdf_text(r_grp_pdf.data)
+        assert_true('SEOUL STATION' not in grp_pdf_txt.upper() and 'PURCHASE' not in grp_pdf_txt.upper(), "Group invoice PDF leaked brand or purchase price")
+
+        # Staff bulk Confirm All Pending Shipments
+        r_recv_all = staff_client.post('/user/receive/all', headers={'X-Requested-With': 'XMLHttpRequest'})
+        recv_all_json = r_recv_all.get_json()
+        assert_true(r_recv_all.status_code == 200 and recv_all_json['ok'] and recv_all_json['confirmed'] >= 2, f"Bulk receive-all failed: {recv_all_json}")
+
         with ss_app.app.app_context():
             staff_user = database.get_store().get_user_by_email('test_staff@seoulstation.com')
             staff_id = staff_user['id']

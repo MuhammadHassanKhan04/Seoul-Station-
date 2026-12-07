@@ -6,18 +6,24 @@
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
     <div>
         <h1 class="page-title">Dispatch to Branch Warehouse</h1>
-        <p class="page-subtitle">Transfer units directly from Main Warehouse to Branch Warehouse with automatic invoices.</p>
+        <p class="page-subtitle">Add 1 or unlimited products with different quantities and dispatch Earliest Expiry First (FEFO) with invoices.</p>
     </div>
-    <a href="{{ url_for('admin_export_pdf', dataset='transfers') }}" class="btn btn-outline-secondary">Download Transfers PDF</a>
+    <div class="d-flex flex-wrap gap-2">
+        <a href="{{ url_for('admin_expiry') }}" class="btn btn-outline-primary">Expiry Stock Tracker</a>
+        <a href="{{ url_for('admin_export_pdf', dataset='transfers') }}" class="btn btn-outline-secondary">Download Transfers PDF</a>
+    </div>
 </div>
 
 <div class="row g-4">
-    <!-- Dispatch Form -->
-    <div class="col-lg-4">
-        <div class="card">
-            <div class="card-header">Main Warehouse &rarr; Branch Warehouse</div>
+    <!-- Dispatch Builder + Multi-Product Queue -->
+    <div class="col-lg-5">
+        <div class="card mb-4">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span>Main Warehouse &rarr; Branch Warehouse</span>
+                <span class="pill pill-blue">FEFO Priority</span>
+            </div>
             <div class="card-body">
-                <form method="POST" action="{{ url_for('admin_transfer') }}" class="ajax-dispatch-form">
+                <form method="POST" action="{{ url_for('admin_transfer') }}" class="ajax-dispatch-form" data-preselect-batch="{{ request.args.get('batch_id', '') }}">
                     <div class="row g-2 mb-3">
                         <div class="col-6">
                             <label class="form-label">Category Filter</label>
@@ -55,31 +61,85 @@
                         </select>
                     </div>
 
+                    <!-- Live Expiry Batches Preview & Selector -->
                     <div class="mb-3">
-                        <label class="form-label">Quantity (Units)</label>
-                        <input type="number" name="quantity" id="transfer-quantity" class="form-control" placeholder="e.g. 500" min="1" required>
+                        <label class="form-label">Expiry Batch Priority</label>
+                        <select name="batch_id" id="transfer-batch-select" class="form-select form-select-sm">
+                            <option value="">Auto: Earliest Expiry First (FEFO)</option>
+                        </select>
+                        <div id="transfer-expiry-preview" class="mt-2 d-flex flex-wrap gap-1 d-none"></div>
                     </div>
 
-                    <div class="mb-3">
-                        <label class="form-label">Notes (Optional)</label>
-                        <input type="text" name="notes" class="form-control" placeholder="e.g. Morning restock">
+                    <div class="row g-2 mb-3">
+                        <div class="col-5">
+                            <label class="form-label">Quantity (Units)</label>
+                            <input type="number" name="quantity" id="transfer-quantity" class="form-control" placeholder="e.g. 50" min="1" required>
+                        </div>
+                        <div class="col-7">
+                            <label class="form-label">Notes (Optional)</label>
+                            <input type="text" name="notes" class="form-control" placeholder="e.g. Morning restock">
+                        </div>
                     </div>
 
-                    <button type="submit" class="btn btn-primary w-100">Dispatch to Branch</button>
+                    <div class="d-flex gap-2">
+                        <button type="button" id="add-to-dispatch-cart-btn" class="btn btn-primary flex-grow-1">+ Add to Dispatch List</button>
+                        <button type="submit" class="btn btn-outline-secondary" title="Dispatch just this 1 item immediately">Quick Send 1</button>
+                    </div>
                 </form>
+            </div>
+        </div>
+
+        <!-- Unlimited Multi-Product Dispatch Cart -->
+        <div class="card" id="dispatch-cart-card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span>Multi-Product Dispatch List</span>
+                <span class="pill pill-neutral" id="dispatch-cart-count">0 items</span>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive" style="max-height: 300px;">
+                    <table class="table table-sm table-hover mb-0" id="dispatch-cart-table">
+                        <thead>
+                            <tr>
+                                <th>Product</th>
+                                <th>Expiry Priority</th>
+                                <th class="text-end" style="width: 82px;">Qty</th>
+                                <th class="text-end"></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr id="dispatch-cart-empty">
+                                <td colspan="4" class="text-center py-4 text-muted small">
+                                    Add unlimited products above to dispatch them all together in one shipment.
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="card-footer bg-white d-none" id="dispatch-cart-footer">
+                <div class="mb-2">
+                    <input type="text" id="dispatch-cart-notes" class="form-control form-control-sm" placeholder="Combined shipment notes (optional)">
+                </div>
+                <div class="d-flex justify-content-between align-items-center gap-2">
+                    <button type="button" id="clear-dispatch-cart-btn" class="btn btn-sm btn-outline-danger">Clear</button>
+                    <button type="button" id="dispatch-all-btn" class="btn btn-primary flex-grow-1" data-action="{{ url_for('admin_transfer') }}">
+                        Dispatch All Items to Branch
+                    </button>
+                </div>
+                <div id="multi-dispatch-result" class="mt-2 d-none"></div>
             </div>
         </div>
     </div>
 
     <!-- Transfers Table -->
-    <div class="col-lg-8">
+    <div class="col-lg-7">
         <div class="card">
             <div class="card-header d-flex justify-content-between align-items-center">
                 <span>Recent Dispatches</span>
                 <span class="pill pill-neutral">{{ transfers|length }} entries</span>
             </div>
             <div class="card-body p-0">
-                <div class="table-responsive" style="max-height: 540px;">
+                <div class="table-responsive" style="max-height: 620px;">
                     <table class="table table-hover mb-0" id="dispatch-history-table">
                         <thead>
                             <tr>
@@ -99,10 +159,18 @@
                                     <div>{{ t.created_at[:16] }}</div>
                                     <div>{{ t.creator_name }}</div>
                                 </td>
-                                <td class="small fw-semibold tabular-nums">{{ t.invoice_number or ('TR-' ~ t.id) }}</td>
+                                <td class="small fw-semibold tabular-nums">
+                                    <div>{{ t.invoice_number or ('TR-' ~ t.id) }}</div>
+                                    {% if t.dispatch_group %}
+                                    <a href="{{ url_for('view_invoice', inv_type='group', record_id=t.dispatch_group) }}" class="badge text-bg-light border text-decoration-none mt-1">Batch</a>
+                                    {% endif %}
+                                </td>
                                 <td>
                                     <div class="fw-medium">{{ t.product_name }}</div>
                                     <div class="small text-muted">{{ t.category_name }}</div>
+                                    {% if t.expiry_summary %}
+                                    <div class="small text-primary tabular-nums">Exp: {{ t.expiry_summary }}</div>
+                                    {% endif %}
                                 </td>
                                 <td class="text-end fw-semibold tabular-nums">{{ t.quantity }}</td>
                                 <td>
@@ -138,4 +206,5 @@
         </div>
     </div>
 </div>
+<script id="main-batches-json" type="application/json">{{ main_batches_json|safe }}</script>
 {% endblock %}

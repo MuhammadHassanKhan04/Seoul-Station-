@@ -10,13 +10,18 @@
 
 <!-- Pending Deliveries -->
 <div class="card mb-4">
-    <div class="card-header d-flex justify-content-between align-items-center">
+    <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
         <span>Pending Deliveries</span>
-        {% if pending_transfers %}
-        <span class="pill pill-blue" id="pending-page-badge">{{ pending_transfers|length }} awaiting confirmation</span>
-        {% else %}
-        <span class="pill pill-neutral" id="pending-page-badge">0 pending</span>
-        {% endif %}
+        <div class="d-flex align-items-center gap-2">
+            {% if pending_transfers %}
+            <span class="pill pill-blue" id="pending-page-badge">{{ pending_transfers|length }} awaiting confirmation</span>
+            <form method="POST" action="{{ url_for('receive_all_pending') }}" class="d-inline" onsubmit="return confirm('Confirm receipt of ALL pending shipments?');">
+                <button type="submit" class="btn btn-sm btn-primary py-0 px-2">Confirm All Received</button>
+            </form>
+            {% else %}
+            <span class="pill pill-neutral" id="pending-page-badge">0 pending</span>
+            {% endif %}
+        </div>
     </div>
     <div class="card-body p-0">
         <div class="table-responsive">
@@ -37,7 +42,12 @@
                     <tr id="receive-row-{{ t.id }}">
                         <td class="small text-muted tabular-nums">{{ t.created_at[:16] }}</td>
                         <td class="small fw-semibold tabular-nums">{{ t.invoice_number or ('TR-' ~ t.id) }}</td>
-                        <td class="fw-medium">{{ t.product_name }}</td>
+                        <td class="fw-medium">
+                            <div>{{ t.product_name }}</div>
+                            {% if t.expiry_summary %}
+                            <div class="small text-primary tabular-nums">Exp: {{ t.expiry_summary }}</div>
+                            {% endif %}
+                        </td>
                         <td><span class="pill pill-neutral">{{ t.category_name }}</span></td>
                         <td class="text-end fw-semibold tabular-nums">{{ t.quantity }}</td>
                         <td class="small text-muted">{{ t.notes or '-' }}</td>

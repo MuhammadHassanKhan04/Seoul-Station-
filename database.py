@@ -259,6 +259,7 @@ def ensure_schema_updates():
             product_id INTEGER NOT NULL REFERENCES products(id),
             quantity_added INTEGER NOT NULL,
             remaining_quantity INTEGER NOT NULL,
+            main_remaining INTEGER NOT NULL DEFAULT 0,
             expiry_date TEXT NOT NULL,
             purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0,
             sell_price DOUBLE PRECISION NOT NULL DEFAULT 0,
@@ -295,21 +296,32 @@ def ensure_schema_updates():
         conn.execute("ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check")
         conn.execute("ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'dispatcher', 'user'))")
         conn.execute("ALTER TABLE notifications ALTER COLUMN transfer_id DROP NOT NULL")
+        has_pg_main_rem = conn.execute(
+            "SELECT 1 FROM information_schema.columns WHERE table_name = 'stock_batches' AND column_name = 'main_remaining'"
+        ).fetchone()
         pg_alters = [
             "ALTER TABLE products ADD COLUMN IF NOT EXISTS purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0",
             "ALTER TABLE products ADD COLUMN IF NOT EXISTS sell_price DOUBLE PRECISION NOT NULL DEFAULT 0",
             "ALTER TABLE stock_transfers ADD COLUMN IF NOT EXISTS unit_purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0",
             "ALTER TABLE stock_transfers ADD COLUMN IF NOT EXISTS unit_sell_price DOUBLE PRECISION NOT NULL DEFAULT 0",
             "ALTER TABLE stock_transfers ADD COLUMN IF NOT EXISTS invoice_number TEXT",
+            "ALTER TABLE stock_transfers ADD COLUMN IF NOT EXISTS expiry_summary TEXT",
+            "ALTER TABLE stock_transfers ADD COLUMN IF NOT EXISTS batch_breakdown_json TEXT",
+            "ALTER TABLE stock_transfers ADD COLUMN IF NOT EXISTS dispatch_group TEXT",
             "ALTER TABLE stock_batches ADD COLUMN IF NOT EXISTS purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0",
             "ALTER TABLE stock_batches ADD COLUMN IF NOT EXISTS sell_price DOUBLE PRECISION NOT NULL DEFAULT 0",
             "ALTER TABLE stock_batches ADD COLUMN IF NOT EXISTS invoice_number TEXT",
+            "ALTER TABLE stock_batches ADD COLUMN IF NOT EXISTS main_remaining INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS notif_type TEXT NOT NULL DEFAULT 'general'",
             "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS product_id INTEGER",
             "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS sheet_id INTEGER",
         ]
         for stmt in pg_alters:
             conn.execute(stmt)
+        if not has_pg_main_rem:
+            conn.execute(
+                "UPDATE stock_batches SET main_remaining = CASE WHEN remaining_quantity > 0 THEN remaining_quantity ELSE 0 END WHERE main_remaining = 0"
+            )
         conn.commit()
         conn.close()
         return
@@ -319,6 +331,7 @@ def ensure_schema_updates():
         product_id INTEGER NOT NULL,
         quantity_added INTEGER NOT NULL,
         remaining_quantity INTEGER NOT NULL,
+        main_remaining INTEGER NOT NULL DEFAULT 0,
         expiry_date TEXT NOT NULL,
         purchase_price REAL NOT NULL DEFAULT 0,
         sell_price REAL NOT NULL DEFAULT 0,
@@ -361,15 +374,20 @@ def ensure_schema_updates():
         cols = [r['name'] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
         return col in cols
 
+    had_sqlite_main_rem = _has_col("stock_batches", "main_remaining")
     sqlite_alters = [
         ("products", "purchase_price", "REAL NOT NULL DEFAULT 0"),
         ("products", "sell_price", "REAL NOT NULL DEFAULT 0"),
         ("stock_transfers", "unit_purchase_price", "REAL NOT NULL DEFAULT 0"),
         ("stock_transfers", "unit_sell_price", "REAL NOT NULL DEFAULT 0"),
         ("stock_transfers", "invoice_number", "TEXT"),
+        ("stock_transfers", "expiry_summary", "TEXT"),
+        ("stock_transfers", "batch_breakdown_json", "TEXT"),
+        ("stock_transfers", "dispatch_group", "TEXT"),
         ("stock_batches", "purchase_price", "REAL NOT NULL DEFAULT 0"),
         ("stock_batches", "sell_price", "REAL NOT NULL DEFAULT 0"),
         ("stock_batches", "invoice_number", "TEXT"),
+        ("stock_batches", "main_remaining", "INTEGER NOT NULL DEFAULT 0"),
         ("notifications", "notif_type", "TEXT NOT NULL DEFAULT 'general'"),
         ("notifications", "product_id", "INTEGER"),
         ("notifications", "sheet_id", "INTEGER"),
@@ -377,6 +395,10 @@ def ensure_schema_updates():
     for tbl, col, definition in sqlite_alters:
         if not _has_col(tbl, col):
             conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {definition}")
+    if not had_sqlite_main_rem:
+        conn.execute(
+            "UPDATE stock_batches SET main_remaining = CASE WHEN remaining_quantity > 0 THEN remaining_quantity ELSE 0 END WHERE main_remaining = 0"
+        )
 
     user_sql_row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='users'"
@@ -550,6 +572,9 @@ def init_db():
                 unit_purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0,
                 unit_sell_price DOUBLE PRECISION NOT NULL DEFAULT 0,
                 invoice_number TEXT,
+                expiry_summary TEXT,
+                batch_breakdown_json TEXT,
+                dispatch_group TEXT,
                 notes TEXT,
                 created_by INTEGER NOT NULL REFERENCES users(id),
                 received_by INTEGER REFERENCES users(id),
@@ -624,6 +649,7 @@ def init_db():
                 product_id INTEGER NOT NULL REFERENCES products(id),
                 quantity_added INTEGER NOT NULL,
                 remaining_quantity INTEGER NOT NULL,
+                main_remaining INTEGER NOT NULL DEFAULT 0,
                 expiry_date TEXT NOT NULL,
                 purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0,
                 sell_price DOUBLE PRECISION NOT NULL DEFAULT 0,
@@ -694,6 +720,9 @@ def init_db():
             unit_purchase_price REAL NOT NULL DEFAULT 0,
             unit_sell_price REAL NOT NULL DEFAULT 0,
             invoice_number TEXT,
+            expiry_summary TEXT,
+            batch_breakdown_json TEXT,
+            dispatch_group TEXT,
             notes TEXT,
             created_by INTEGER NOT NULL,
             received_by INTEGER,
@@ -787,6 +816,7 @@ def init_db():
             product_id INTEGER NOT NULL,
             quantity_added INTEGER NOT NULL,
             remaining_quantity INTEGER NOT NULL,
+            main_remaining INTEGER NOT NULL DEFAULT 0,
             expiry_date TEXT NOT NULL,
             purchase_price REAL NOT NULL DEFAULT 0,
             sell_price REAL NOT NULL DEFAULT 0,

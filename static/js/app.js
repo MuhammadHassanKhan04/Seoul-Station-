@@ -779,11 +779,21 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     });
 
-    // 7. Transfer Form Logic (Admin & Dispatcher: Main Warehouse -> Branch Warehouse ONLY)
+    // 7. Transfer Form Logic (Admin & Dispatcher: FEFO Expiry Preview & Unlimited Multi-Product Dispatch Queue)
     const transferCatFilter = document.getElementById('transfer-category-filter');
     const transferSearchInput = document.getElementById('transfer-product-search');
     const transferProductSelect = document.getElementById('transfer-product-select');
+    const transferBatchSelect = document.getElementById('transfer-batch-select');
+    const transferExpiryPreview = document.getElementById('transfer-expiry-preview');
     const availableStockBadge = document.getElementById('available-stock-badge');
+
+    let mainBatchesMap = {};
+    const batchesScriptEl = document.getElementById('main-batches-json');
+    if (batchesScriptEl) {
+        try {
+            mainBatchesMap = JSON.parse(batchesScriptEl.textContent || '{}') || {};
+        } catch (e) { mainBatchesMap = {}; }
+    }
 
     const cachedTransferOptions = transferProductSelect
         ? Array.from(transferProductSelect.options).filter(o => o.value !== '').map(o => ({
@@ -797,10 +807,46 @@ document.addEventListener('DOMContentLoaded', function() {
         }))
         : [];
 
+    const dispatchCart = [];
+
+    function renderBatchSelectorForProduct(prodId, preselectBatchId) {
+        if (!transferBatchSelect) return;
+        const batches = mainBatchesMap[String(prodId)] || [];
+        const prevVal = preselectBatchId || transferBatchSelect.value || '';
+        transferBatchSelect.innerHTML = '<option value="">Auto: Earliest Expiry First (FEFO)</option>';
+
+        batches.forEach((b, idx) => {
+            const opt = document.createElement('option');
+            opt.value = String(b.id);
+            const tag = idx === 0 ? '1st Earliest - FEFO' : `#${idx + 1}`;
+            opt.textContent = `${tag}: Exp ${b.expiry_date} (${b.main_remaining} pcs left)`;
+            opt.dataset.expiry = b.expiry_date;
+            opt.dataset.remaining = b.main_remaining;
+            if (prevVal && String(b.id) === String(prevVal)) {
+                opt.selected = true;
+            }
+            transferBatchSelect.appendChild(opt);
+        });
+
+        if (transferExpiryPreview) {
+            if (batches.length) {
+                transferExpiryPreview.classList.remove('d-none');
+                transferExpiryPreview.innerHTML = batches.map((b, idx) =>
+                    `<span class="pill ${idx === 0 ? 'pill-blue' : 'pill-neutral'}">${idx === 0 ? 'FEFO 1st: ' : ''}${b.expiry_date} (${b.main_remaining} pcs)</span>`
+                ).join(' ');
+            } else {
+                transferExpiryPreview.classList.add('d-none');
+                transferExpiryPreview.innerHTML = '';
+            }
+        }
+    }
+
     function updateStockBadge() {
         if (!transferProductSelect || !availableStockBadge) return;
         const opt = transferProductSelect.selectedOptions[0];
         const maxInput = document.getElementById('transfer-quantity');
+        const formEl = transferProductSelect.closest('form');
+        const preBatch = formEl ? (formEl.dataset.preselectBatch || '') : '';
 
         if (opt && opt.value) {
             const stock = parseInt(opt.dataset.stockMain) || 0;
@@ -808,9 +854,16 @@ document.addEventListener('DOMContentLoaded', function() {
             availableStockBadge.className = stock > 0 ? 'pill pill-blue' : 'pill pill-danger';
             availableStockBadge.classList.remove('d-none');
             if (maxInput) maxInput.max = stock;
+            renderBatchSelectorForProduct(opt.value, preBatch);
+            if (formEl) formEl.dataset.preselectBatch = '';
         } else {
             availableStockBadge.classList.add('d-none');
             if (maxInput) maxInput.removeAttribute('max');
+            if (transferBatchSelect) transferBatchSelect.innerHTML = '<option value="">Auto: Earliest Expiry First (FEFO)</option>';
+            if (transferExpiryPreview) {
+                transferExpiryPreview.classList.add('d-none');
+                transferExpiryPreview.innerHTML = '';
+            }
         }
     }
 
@@ -836,6 +889,8 @@ document.addEventListener('DOMContentLoaded', function() {
 
             const opt = document.createElement('option');
             opt.value = item.value;
+            opt.dataset.name = item.name;
+            opt.dataset.categoryName = item.categoryName;
             opt.dataset.categoryId = item.categoryId;
             opt.dataset.stockMain = item.stockMain;
             opt.dataset.stockBranch = item.stockBranch;
@@ -865,14 +920,225 @@ document.addEventListener('DOMContentLoaded', function() {
             let changed = false;
             cachedTransferOptions.forEach(item => {
                 const fresh = byId.get(item.value);
-                if (fresh && (fresh.main_stock !== item.stockMain || fresh.branch_stock !== item.stockBranch)) {
-                    item.stockMain = Math.max(0, parseInt(fresh.main_stock) || 0);
-                    item.stockBranch = Math.max(0, parseInt(fresh.branch_stock) || 0);
-                    changed = true;
+                if (fresh) {
+                    if (Array.isArray(fresh.main_batches)) {
+                        mainBatchesMap[item.value] = fresh.main_batches;
+                    }
+                    if (fresh.main_stock !== item.stockMain || fresh.branch_stock !== item.stockBranch) {
+                        item.stockMain = Math.max(0, parseInt(fresh.main_stock) || 0);
+                        item.stockBranch = Math.max(0, parseInt(fresh.branch_stock) || 0);
+                        changed = true;
+                    }
                 }
             });
             if (changed) rebuildTransferOptions(true);
+            else if (transferProductSelect.value) renderBatchSelectorForProduct(transferProductSelect.value, '');
         } catch (e) {}
+    }
+
+    function renderDispatchCart() {
+        const tbody = document.querySelector('#dispatch-cart-table tbody');
+        const countPill = document.getElementById('dispatch-cart-count');
+        const footer = document.getElementById('dispatch-cart-footer');
+        const dispatchAllBtn = document.getElementById('dispatch-all-btn');
+        if (!tbody) return;
+
+        if (countPill) {
+            const totalUnits = dispatchCart.reduce((acc, it) => acc + it.quantity, 0);
+            countPill.textContent = `${dispatchCart.length} item(s) · ${totalUnits} pcs`;
+            countPill.className = dispatchCart.length ? 'pill pill-blue' : 'pill pill-neutral';
+        }
+        if (footer) footer.classList.toggle('d-none', dispatchCart.length === 0);
+        if (dispatchAllBtn) dispatchAllBtn.textContent = `Dispatch All (${dispatchCart.length} Products) to Branch`;
+
+        if (!dispatchCart.length) {
+            tbody.innerHTML = '<tr id="dispatch-cart-empty"><td colspan="4" class="text-center py-4 text-muted small">Add unlimited products above to dispatch them all together in one shipment.</td></tr>';
+            return;
+        }
+        tbody.innerHTML = '';
+        dispatchCart.forEach((item, idx) => {
+            const tr = document.createElement('tr');
+            tr.innerHTML = `<td>
+                    <div class="fw-medium small">${item.productName}</div>
+                    <div class="text-muted" style="font-size: 0.72rem;">${item.categoryName}</div>
+                </td>
+                <td class="small text-primary">${item.batchLabel}</td>
+                <td class="text-end fw-semibold tabular-nums">${item.quantity}</td>
+                <td class="text-end"><button type="button" class="btn btn-sm btn-outline-danger py-0 px-1 remove-cart-item" data-idx="${idx}">&times;</button></td>`;
+            tbody.appendChild(tr);
+        });
+        tbody.querySelectorAll('.remove-cart-item').forEach(btn => {
+            btn.addEventListener('click', function() {
+                const idx = parseInt(this.dataset.idx);
+                if (!isNaN(idx)) {
+                    dispatchCart.splice(idx, 1);
+                    renderDispatchCart();
+                }
+            });
+        });
+    }
+
+    const addCartBtn = document.getElementById('add-to-dispatch-cart-btn');
+    if (addCartBtn && transferProductSelect) {
+        addCartBtn.addEventListener('click', () => {
+            const opt = transferProductSelect.selectedOptions[0];
+            const qtyInput = document.getElementById('transfer-quantity');
+            const qty = parseInt(qtyInput ? qtyInput.value : '0') || 0;
+            if (!opt || !opt.value) {
+                showToast('Please select a product first.', 'warning');
+                return;
+            }
+            if (qty <= 0) {
+                showToast('Please enter a valid positive quantity.', 'warning');
+                if (qtyInput) qtyInput.focus();
+                return;
+            }
+
+            const prodId = opt.value;
+            const cachedItem = cachedTransferOptions.find(i => i.value === prodId);
+            const mainAvail = cachedItem ? cachedItem.stockMain : (parseInt(opt.dataset.stockMain) || 0);
+            const batchId = transferBatchSelect ? (transferBatchSelect.value || null) : null;
+            let batchLabel = 'Auto: Earliest Expiry (FEFO)';
+            let maxBatchAvail = mainAvail;
+
+            if (batchId && transferBatchSelect.selectedOptions[0]) {
+                const bOpt = transferBatchSelect.selectedOptions[0];
+                batchLabel = `Exp ${bOpt.dataset.expiry || ''}`;
+                maxBatchAvail = parseInt(bOpt.dataset.remaining) || 0;
+            } else {
+                const bList = mainBatchesMap[prodId] || [];
+                if (bList.length) {
+                    batchLabel = `Auto FEFO (${bList[0].expiry_date} 1st)`;
+                }
+            }
+
+            const alreadyProductQueued = dispatchCart.filter(x => x.productId === prodId).reduce((s, x) => s + x.quantity, 0);
+            if (alreadyProductQueued + qty > mainAvail) {
+                showToast(`Cannot exceed Main Stock for ${opt.dataset.name}: ${mainAvail} available (${alreadyProductQueued} already queued).`, 'danger');
+                return;
+            }
+            if (batchId) {
+                const alreadyBatchQueued = dispatchCart.filter(x => x.batchId === batchId).reduce((s, x) => s + x.quantity, 0);
+                if (alreadyBatchQueued + qty > maxBatchAvail) {
+                    showToast(`Selected batch only has ${maxBatchAvail} units left (${alreadyBatchQueued} already queued).`, 'danger');
+                    return;
+                }
+            }
+
+            const existing = dispatchCart.find(x => x.productId === prodId && x.batchId === batchId);
+            if (existing) {
+                existing.quantity += qty;
+            } else {
+                dispatchCart.push({
+                    productId: prodId,
+                    productName: opt.dataset.name || opt.textContent,
+                    categoryName: opt.dataset.categoryName || '',
+                    quantity: qty,
+                    batchId: batchId,
+                    batchLabel: batchLabel,
+                });
+            }
+            if (qtyInput) qtyInput.value = '';
+            renderDispatchCart();
+            showToast(`Added ${qty} x ${opt.dataset.name} to Dispatch List.`, 'info');
+        });
+    }
+
+    const clearCartBtn = document.getElementById('clear-dispatch-cart-btn');
+    if (clearCartBtn) {
+        clearCartBtn.addEventListener('click', () => {
+            dispatchCart.length = 0;
+            renderDispatchCart();
+        });
+    }
+
+    function prependTransferRowToHistory(info) {
+        const tbody = document.querySelector('#dispatch-history-table tbody');
+        if (!tbody || !info || !info.transfer_id) return;
+        const emptyRow = tbody.querySelector('td[colspan]');
+        if (emptyRow) emptyRow.closest('tr').remove();
+        const tr = document.createElement('tr');
+        const hasFeedbackCol = document.querySelectorAll('#dispatch-history-table thead th').length === 7;
+        const expHtml = info.expiry_summary ? `<div class="small text-primary tabular-nums">Exp: ${info.expiry_summary}</div>` : '';
+        const grpHtml = info.dispatch_group ? `<a href="/invoice/group/${info.dispatch_group}" class="badge text-bg-light border text-decoration-none mt-1">Batch</a>` : '';
+        tr.innerHTML = hasFeedbackCol
+            ? `<td class="small text-muted tabular-nums"><div>Just now</div></td>
+               <td class="small fw-semibold tabular-nums"><div>${info.invoice_number}</div>${grpHtml}</td>
+               <td><div class="fw-medium">${info.product_name}</div>${expHtml}</td>
+               <td class="text-end fw-semibold tabular-nums">${info.quantity}</td>
+               <td><span class="pill pill-warning">Pending</span></td>
+               <td class="small text-muted">-</td>
+               <td class="text-end"><a href="/invoice/transfer/${info.transfer_id}" class="btn btn-sm btn-outline-secondary py-0 px-2">View</a></td>`
+            : `<td class="small text-muted tabular-nums"><div>Just now</div></td>
+               <td class="small fw-semibold tabular-nums"><div>${info.invoice_number}</div>${grpHtml}</td>
+               <td><div class="fw-medium">${info.product_name}</div>${expHtml}</td>
+               <td class="text-end fw-semibold tabular-nums">${info.quantity}</td>
+               <td><span class="pill pill-warning">Pending</span></td>
+               <td class="text-end"><a href="/invoice/transfer/${info.transfer_id}" class="btn btn-sm btn-outline-secondary py-0 px-2">View</a></td>`;
+        tbody.prepend(tr);
+    }
+
+    const dispatchAllBtn = document.getElementById('dispatch-all-btn');
+    if (dispatchAllBtn) {
+        dispatchAllBtn.addEventListener('click', async function() {
+            if (!dispatchCart.length) return;
+            const actionUrl = this.dataset.action;
+            const notesVal = (document.getElementById('dispatch-cart-notes')?.value || '').trim();
+            const origText = this.textContent;
+            this.disabled = true;
+            this.textContent = 'Dispatching...';
+            try {
+                const data = await postJsonSafe(actionUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                    body: JSON.stringify({
+                        items: dispatchCart.map(x => ({
+                            product_id: parseInt(x.productId),
+                            quantity: x.quantity,
+                            batch_id: x.batchId ? parseInt(x.batchId) : null,
+                        })),
+                        notes: notesVal,
+                    }),
+                });
+                if (data.authExpired) {
+                    showToast(data.error, 'danger');
+                    setTimeout(() => { window.location.href = '/login'; }, 800);
+                    return;
+                }
+                if (data.ok) {
+                    const d = data.data || {};
+                    const dispatches = Array.isArray(d.dispatches) ? d.dispatches : [];
+                    dispatches.forEach(info => {
+                        const cItem = cachedTransferOptions.find(i => i.value === String(info.product_id));
+                        if (cItem && info.remaining_main !== undefined) cItem.stockMain = info.remaining_main;
+                        if (Array.isArray(info.main_batches)) mainBatchesMap[String(info.product_id)] = info.main_batches;
+                        prependTransferRowToHistory(info);
+                    });
+                    dispatchCart.length = 0;
+                    const notesEl = document.getElementById('dispatch-cart-notes');
+                    if (notesEl) notesEl.value = '';
+                    renderDispatchCart();
+                    rebuildTransferOptions(true);
+                    const resBox = document.getElementById('multi-dispatch-result');
+                    if (resBox && d.dispatch_group) {
+                        resBox.classList.remove('d-none');
+                        resBox.innerHTML = `<div class="alert alert-success py-1 px-2 mb-0 small d-flex justify-content-between align-items-center">
+                            <span>Dispatched ${d.count} products (${d.total_units} pcs)</span>
+                            <a href="/invoice/group/${d.dispatch_group}" class="btn btn-sm btn-primary py-0 px-2">Combined Invoice</a>
+                        </div>`;
+                    }
+                    showToast(data.message, 'success');
+                } else {
+                    showToast(data.error || 'Multi-dispatch failed.', 'danger');
+                }
+            } catch (err) {
+                showToast('Network error during multi-dispatch.', 'danger');
+            } finally {
+                this.disabled = false;
+                if (dispatchCart.length) this.textContent = `Dispatch All (${dispatchCart.length} Products) to Branch`;
+                else this.textContent = origText;
+            }
+        });
     }
 
     if (transferProductSelect) {
@@ -883,7 +1149,135 @@ document.addEventListener('DOMContentLoaded', function() {
     if (transferSearchInput) transferSearchInput.addEventListener('input', () => rebuildTransferOptions(true));
     if (transferProductSelect) transferProductSelect.addEventListener('change', updateStockBadge);
 
-    // Smooth AJAX Dispatch Form
+    // 7b. Multi-Expiry Builder Logic (/admin/expiry)
+    const multiExpiryForm = document.getElementById('multi-expiry-form');
+    if (multiExpiryForm) {
+        const expProdSelect = document.getElementById('expiry-product-select');
+        const expHint = document.getElementById('expiry-stock-hint');
+        const expPurchInp = document.getElementById('expiry-purchase-input');
+        const expSellInp = document.getElementById('expiry-sell-input');
+        const rowsContainer = document.getElementById('expiry-rows-container');
+        const addRowBtn = document.getElementById('add-expiry-row-btn');
+        const totalUnitsSpan = document.getElementById('expiry-total-units');
+
+        function recalcExpiryTotals() {
+            if (!totalUnitsSpan || !rowsContainer) return;
+            let sum = 0;
+            rowsContainer.querySelectorAll('.expiry-row-qty').forEach(inp => {
+                sum += Math.max(0, parseInt(inp.value) || 0);
+            });
+            totalUnitsSpan.textContent = sum;
+        }
+
+        function bindExpiryRowEvents(row) {
+            const qtyInp = row.querySelector('.expiry-row-qty');
+            if (qtyInp) qtyInp.addEventListener('input', recalcExpiryTotals);
+            const remBtn = row.querySelector('.remove-expiry-row-btn');
+            if (remBtn) {
+                remBtn.addEventListener('click', () => {
+                    if (rowsContainer.querySelectorAll('.expiry-entry-row').length > 1) {
+                        row.remove();
+                        recalcExpiryTotals();
+                    }
+                });
+            }
+        }
+
+        if (rowsContainer) {
+            rowsContainer.querySelectorAll('.expiry-entry-row').forEach(bindExpiryRowEvents);
+        }
+
+        if (addRowBtn && rowsContainer) {
+            addRowBtn.addEventListener('click', () => {
+                const row = document.createElement('div');
+                row.className = 'row g-2 align-items-center expiry-entry-row';
+                row.innerHTML = `<div class="col-sm-4">
+                        <input type="date" name="expiry_date[]" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-sm-3">
+                        <input type="number" name="quantity[]" class="form-control form-control-sm expiry-row-qty" placeholder="Qty (pcs)" min="1">
+                    </div>
+                    <div class="col-sm-4">
+                        <input type="text" class="form-control form-control-sm expiry-row-note" placeholder="Batch note (optional)">
+                    </div>
+                    <div class="col-sm-1 text-end">
+                        <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 remove-expiry-row-btn" title="Remove row">&times;</button>
+                    </div>`;
+                rowsContainer.appendChild(row);
+                bindExpiryRowEvents(row);
+            });
+        }
+
+        if (expProdSelect) {
+            expProdSelect.addEventListener('change', function() {
+                const opt = this.selectedOptions[0];
+                if (!opt || !opt.value) return;
+                const main = parseInt(opt.dataset.main) || 0;
+                const batched = parseInt(opt.dataset.batched) || 0;
+                const unbatched = Math.max(0, main - batched);
+                if (expPurchInp) expPurchInp.value = Number(opt.dataset.purchase || 0).toFixed(2);
+                if (expSellInp) expSellInp.value = Number(opt.dataset.sell || 0).toFixed(2);
+                if (expHint) {
+                    expHint.classList.remove('d-none');
+                    expHint.textContent = `Main Stock: ${main} | Already Batched: ${batched} | Unbatched: ${unbatched}`;
+                }
+            });
+        }
+
+        window.selectExpiryProduct = function(pid) {
+            if (!expProdSelect) return;
+            expProdSelect.value = String(pid);
+            expProdSelect.dispatchEvent(new Event('change'));
+            const collapseEl = document.getElementById('multiExpiryBuilder');
+            if (collapseEl && !collapseEl.classList.contains('show')) {
+                bootstrap.Collapse.getOrCreateInstance(collapseEl).show();
+            }
+            multiExpiryForm.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        };
+
+        multiExpiryForm.addEventListener('submit', async function(e) {
+            e.preventDefault();
+            const entries = [];
+            rowsContainer.querySelectorAll('.expiry-entry-row').forEach(r => {
+                const d = (r.querySelector('input[type="date"]')?.value || '').trim();
+                const q = parseInt(r.querySelector('.expiry-row-qty')?.value || '0') || 0;
+                const n = (r.querySelector('.expiry-row-note')?.value || '').trim();
+                if (d || q > 0) entries.push({ expiry_date: d, quantity: q, notes: n });
+            });
+            if (!entries.length) {
+                showToast('Please enter at least one expiry date and quantity.', 'warning');
+                return;
+            }
+            const btn = this.querySelector('button[type="submit"]');
+            if (btn) btn.disabled = true;
+            try {
+                const data = await postJsonSafe(this.getAttribute('action'), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                    body: JSON.stringify({
+                        product_id: parseInt(expProdSelect.value),
+                        assign_existing_only: document.getElementById('expiry-assign-mode')?.value === '1',
+                        purchase_price: parseFloat(expPurchInp?.value || '0') || 0,
+                        sell_price: parseFloat(expSellInp?.value || '0') || 0,
+                        notes: (this.querySelector('input[name="notes"]')?.value || '').trim(),
+                        entries: entries,
+                    }),
+                });
+                if (data.ok) {
+                    showToast(data.message, 'success');
+                    setTimeout(() => { window.location.reload(); }, 550);
+                } else {
+                    showToast(data.error || 'Failed to save expiry batches.', 'danger');
+                }
+            } catch (err) {
+                showToast('Network error saving expiry batches.', 'danger');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        });
+    }
+
+    // Smooth AJAX Single Dispatch Form ("Quick Send 1")
     document.querySelectorAll('.ajax-dispatch-form').forEach(form => {
         form.addEventListener('submit', async function(e) {
             e.preventDefault();
@@ -903,42 +1297,21 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
                 if (data.ok) {
                     showToast(data.message, 'success');
-                    // Update cached stock count smoothly without reloading page
                     const info = data.data || {};
                     const prodId = String(this.querySelector('[name="product_id"]').value);
                     const cachedItem = cachedTransferOptions.find(i => i.value === prodId);
                     if (cachedItem && info.remaining_main !== undefined) {
                         cachedItem.stockMain = info.remaining_main;
                     }
+                    if (Array.isArray(info.main_batches)) {
+                        mainBatchesMap[prodId] = info.main_batches;
+                    }
                     const qtyInp = this.querySelector('[name="quantity"]');
                     const notesInp = this.querySelector('[name="notes"]');
                     if (qtyInp) qtyInp.value = '';
                     if (notesInp) notesInp.value = '';
                     rebuildTransferOptions(true);
-
-                    // Prepend new row to dispatch history table
-                    const tbody = document.querySelector('#dispatch-history-table tbody');
-                    if (tbody && info.transfer_id) {
-                        const emptyRow = tbody.querySelector('td[colspan]');
-                        if (emptyRow) emptyRow.closest('tr').remove();
-                        const tr = document.createElement('tr');
-                        const hasFeedbackCol = document.querySelectorAll('#dispatch-history-table thead th').length === 7;
-                        tr.innerHTML = hasFeedbackCol
-                            ? `<td class="small text-muted tabular-nums"><div>Just now</div></td>
-                               <td class="small fw-semibold tabular-nums">${info.invoice_number}</td>
-                               <td><div class="fw-medium">${info.product_name}</div></td>
-                               <td class="text-end fw-semibold tabular-nums">${info.quantity}</td>
-                               <td><span class="pill pill-warning">Pending</span></td>
-                               <td class="small text-muted">-</td>
-                               <td class="text-end"><a href="/invoice/transfer/${info.transfer_id}" class="btn btn-sm btn-outline-secondary py-0 px-2">View</a></td>`
-                            : `<td class="small text-muted tabular-nums"><div>Just now</div></td>
-                               <td class="small fw-semibold tabular-nums">${info.invoice_number}</td>
-                               <td><div class="fw-medium">${info.product_name}</div></td>
-                               <td class="text-end fw-semibold tabular-nums">${info.quantity}</td>
-                               <td><span class="pill pill-warning">Pending</span></td>
-                               <td class="text-end"><a href="/invoice/transfer/${info.transfer_id}" class="btn btn-sm btn-outline-secondary py-0 px-2">View</a></td>`;
-                        tbody.prepend(tr);
-                    }
+                    prependTransferRowToHistory(info);
                 } else {
                     showToast(data.error || 'Dispatch failed.', 'danger');
                 }
@@ -1095,17 +1468,19 @@ document.addEventListener('DOMContentLoaded', function() {
                     } else if (t.status === 'not_received') {
                         statusHtml = '<span class="pill pill-danger">Not Received</span>';
                     }
+                    const expHtml = t.expiry_summary ? `<div class="small text-primary tabular-nums">Exp: ${t.expiry_summary}</div>` : '';
+                    const grpHtml = t.dispatch_group ? `<a href="/invoice/group/${t.dispatch_group}" class="badge text-bg-light border text-decoration-none mt-1">Batch</a>` : '';
                     tr.innerHTML = hasFeedbackCol
                         ? `<td class="small text-muted tabular-nums"><div>${ts}</div><div>${t.creator_name || ''}</div></td>
-                           <td class="small fw-semibold tabular-nums">${invNum}</td>
-                           <td><div class="fw-medium">${t.product_name || ''}</div><div class="small text-muted">${t.category_name || ''}</div></td>
+                           <td class="small fw-semibold tabular-nums"><div>${invNum}</div>${grpHtml}</td>
+                           <td><div class="fw-medium">${t.product_name || ''}</div><div class="small text-muted">${t.category_name || ''}</div>${expHtml}</td>
                            <td class="text-end fw-semibold tabular-nums">${t.quantity}</td>
                            <td>${statusHtml}</td>
                            <td class="small ${t.status === 'not_received' ? 'text-danger fw-medium' : 'text-muted'}">${t.notes || '-'}</td>
                            <td class="text-end"><a href="/invoice/transfer/${t.id}" class="btn btn-sm btn-outline-secondary py-0 px-2">View</a></td>`
                         : `<td class="small text-muted tabular-nums"><div>${ts}</div><div>${t.creator_name || ''}</div></td>
-                           <td class="small fw-semibold tabular-nums">${invNum}</td>
-                           <td><div class="fw-medium">${t.product_name || ''}</div><div class="small text-muted">${t.category_name || ''}</div></td>
+                           <td class="small fw-semibold tabular-nums"><div>${invNum}</div>${grpHtml}</td>
+                           <td><div class="fw-medium">${t.product_name || ''}</div><div class="small text-muted">${t.category_name || ''}</div>${expHtml}</td>
                            <td class="text-end fw-semibold tabular-nums">${t.quantity}</td>
                            <td>${statusHtml}</td>
                            <td class="text-end"><a href="/invoice/transfer/${t.id}" class="btn btn-sm btn-outline-secondary py-0 px-2">View</a></td>`;
@@ -1139,9 +1514,10 @@ document.addEventListener('DOMContentLoaded', function() {
                     const tr = document.createElement('tr');
                     tr.id = `receive-row-${t.id}`;
                     const invNum = t.invoice_number || `TR-${t.id}`;
+                    const expHtml = t.expiry_summary ? `<div class="small text-primary tabular-nums">Exp: ${t.expiry_summary}</div>` : '';
                     tr.innerHTML = `<td class="small text-muted tabular-nums">${(t.created_at || '').slice(0, 16)}</td>
                         <td class="small fw-semibold tabular-nums">${invNum}</td>
-                        <td class="fw-medium">${t.product_name || ''}</td>
+                        <td class="fw-medium"><div>${t.product_name || ''}</div>${expHtml}</td>
                         <td><span class="pill pill-neutral">${t.category_name || ''}</span></td>
                         <td class="text-end fw-semibold tabular-nums">${t.quantity}</td>
                         <td class="small text-muted">${t.notes || '-'}</td>

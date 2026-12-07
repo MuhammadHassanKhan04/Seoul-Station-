@@ -9,6 +9,8 @@ env/
 
 # SQLite database (auto-initialized on startup)
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
 

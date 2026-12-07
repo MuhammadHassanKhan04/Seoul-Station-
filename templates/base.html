@@ -33,6 +33,9 @@
                         <a class="nav-link {% if request.endpoint == 'admin_products' %}active{% endif %}" href="{{ url_for('admin_products') }}">Products &amp; Stock</a>
                     </li>
                     <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint == 'admin_expiry' %}active{% endif %}" href="{{ url_for('admin_expiry') }}">Expiry Stock</a>
+                    </li>
+                    <li class="nav-item">
                         <a class="nav-link {% if request.endpoint == 'admin_transfer' %}active{% endif %}" href="{{ url_for('admin_transfer') }}">Transfers</a>
                     </li>
                     <li class="nav-item">

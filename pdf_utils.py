@@ -91,29 +91,46 @@ def build_invoice_pdf(title, invoice_number, meta_pairs, items, total_purchase=0
         pdf.cell(0, 6, _clean(val), ln=True)
     pdf.ln(4)
 
-    # Table Header (Sell Price only)
+    # Table Header (Sell Price only, with Expiry Batch if present)
     pdf.set_fill_color(241, 245, 249)
     pdf.set_text_color(15, 23, 42)
     pdf.set_font('Helvetica', 'B', 8.5)
-    widths = [72, 34, 20, 30, 34]
-    headers = ['Product', 'Category', 'Qty', 'Sell/pc', 'Total Sell']
-    for w, h in zip(widths, headers):
-        align = 'R' if h in ('Qty', 'Sell/pc', 'Total Sell') else 'L'
+    has_exp = any(_rget(it, 'expiry_summary', '-') not in ('-', '', None) for it in items)
+    if has_exp:
+        widths = [54, 28, 36, 16, 26, 30]
+        headers = ['Product', 'Category', 'Expiry Batch', 'Qty', 'Sell/pc', 'Total Sell']
+        num_start_idx = 3
+    else:
+        widths = [72, 34, 20, 30, 34]
+        headers = ['Product', 'Category', 'Qty', 'Sell/pc', 'Total Sell']
+        num_start_idx = 2
+    for i, (w, h) in enumerate(zip(widths, headers)):
+        align = 'R' if i >= num_start_idx else 'L'
         pdf.cell(w, 7, h, border=1, align=align, fill=True)
     pdf.ln()
 
     # Line items
     pdf.set_font('Helvetica', '', 8.5)
     for it in items:
-        row_vals = [
-            _clean(it['name'])[:38],
-            _clean(it['category']),
-            str(it['quantity']),
-            f"{it['sell_price']:.2f}",
-            f"{it['line_sell']:.2f}",
-        ]
+        if has_exp:
+            row_vals = [
+                _clean(it['name'])[:30],
+                _clean(it['category'])[:16],
+                _clean(_rget(it, 'expiry_summary', '-'))[:22],
+                str(it['quantity']),
+                f"{it['sell_price']:.2f}",
+                f"{it['line_sell']:.2f}",
+            ]
+        else:
+            row_vals = [
+                _clean(it['name'])[:38],
+                _clean(it['category']),
+                str(it['quantity']),
+                f"{it['sell_price']:.2f}",
+                f"{it['line_sell']:.2f}",
+            ]
         for i, (w, val) in enumerate(zip(widths, row_vals)):
-            align = 'R' if i >= 2 else 'L'
+            align = 'R' if i >= num_start_idx else 'L'
             pdf.cell(w, 7, val, border=1, align=align)
         pdf.ln()
 

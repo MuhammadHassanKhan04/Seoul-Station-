@@ -228,24 +228,154 @@ class SqlStore:
             (product_id,),
         ).fetchone()
         total_qty = max(0, row['total_qty'] if row else 0)
+        main_row = self.db.execute(
+            "SELECT quantity FROM stock_levels WHERE product_id = ? AND location = 'main_warehouse'",
+            (product_id,),
+        ).fetchone()
+        main_qty = max(0, main_row['quantity'] if main_row else 0)
+
         batches = self.db.execute("""
-            SELECT id, remaining_quantity
+            SELECT id, remaining_quantity, main_remaining
             FROM stock_batches
-            WHERE product_id = ? AND remaining_quantity > 0
+            WHERE product_id = ? AND (remaining_quantity > 0 OR main_remaining > 0)
             ORDER BY expiry_date ASC, id ASC
         """, (product_id,)).fetchall()
-        batch_sum = sum(b['remaining_quantity'] for b in batches)
+
+        main_sum = sum(max(0, b['main_remaining']) for b in batches)
+        if main_sum > main_qty:
+            excess_m = main_sum - main_qty
+            for b in batches:
+                if excess_m <= 0:
+                    break
+                cur_m = max(0, b['main_remaining'])
+                if cur_m <= 0:
+                    continue
+                red_m = min(cur_m, excess_m)
+                self.db.execute(
+                    "UPDATE stock_batches SET main_remaining = main_remaining - ? WHERE id = ?",
+                    (red_m, b['id']),
+                )
+                excess_m -= red_m
+
+        batch_sum = sum(max(0, b['remaining_quantity']) for b in batches)
         if batch_sum > total_qty:
             excess = batch_sum - total_qty
             for b in batches:
                 if excess <= 0:
                     break
-                reduce_by = min(b['remaining_quantity'], excess)
+                cur_r = max(0, b['remaining_quantity'])
+                if cur_r <= 0:
+                    continue
+                reduce_by = min(cur_r, excess)
                 self.db.execute(
                     "UPDATE stock_batches SET remaining_quantity = remaining_quantity - ? WHERE id = ?",
                     (reduce_by, b['id']),
                 )
                 excess -= reduce_by
+
+    def get_main_batches_by_product(self):
+        rows = self.db.execute("""
+            SELECT id, product_id, expiry_date, main_remaining, quantity_added, remaining_quantity, invoice_number
+            FROM stock_batches
+            WHERE main_remaining > 0
+            ORDER BY expiry_date ASC, id ASC
+        """).fetchall()
+        grouped = {}
+        for r in rows:
+            pid = r['product_id']
+            grouped.setdefault(pid, []).append({
+                'id': r['id'],
+                'expiry_date': r['expiry_date'],
+                'main_remaining': int(r['main_remaining']),
+                'quantity_added': int(r['quantity_added']),
+                'invoice_number': r['invoice_number'] or f"PO-{r['id']:04d}",
+            })
+        return grouped
+
+    def list_expiry_tracker_data(self, category_id=None, search='', status_filter='active'):
+        today = datetime.date.today()
+        soon_cutoff = (today + datetime.timedelta(days=14)).isoformat()
+        query = """
+            SELECT sb.id, sb.product_id, sb.quantity_added, sb.remaining_quantity, sb.main_remaining,
+                   sb.expiry_date, sb.purchase_price, sb.sell_price, sb.invoice_number, sb.notes, sb.created_at,
+                   p.name as product_name, p.category_id, c.name as category_name,
+                   COALESCE(MAX(CASE WHEN sl.location = 'main_warehouse' THEN sl.quantity END), 0) as main_stock,
+                   COALESCE(MAX(CASE WHEN sl.location = 'branch_warehouse' THEN sl.quantity END), 0) as branch_stock
+            FROM stock_batches sb
+            JOIN products p ON sb.product_id = p.id
+            JOIN categories c ON p.category_id = c.id
+            LEFT JOIN stock_levels sl ON p.id = sl.product_id
+            WHERE p.is_active = 1
+        """
+        params = []
+        if category_id:
+            query += " AND p.category_id = ?"
+            params.append(category_id)
+        query += """
+            GROUP BY sb.id, p.id, p.name, p.category_id, c.id, c.name, c.display_order
+            ORDER BY p.name ASC, sb.expiry_date ASC, sb.id ASC
+        """
+        rows = self.db.execute(query, params).fetchall()
+
+        term = (search or '').strip().lower()
+        products_map = {}
+        first_main_seen = set()
+
+        for r in rows:
+            if term and term not in r['product_name'].lower() and term not in r['category_name'].lower():
+                continue
+            main_rem = max(0, int(r['main_remaining'] or 0))
+            tot_rem = max(0, int(r['remaining_quantity'] or 0))
+            if status_filter == 'main' and main_rem <= 0:
+                continue
+            if status_filter == 'active' and main_rem <= 0 and tot_rem <= 0:
+                continue
+            if status_filter == 'soon' and (r['expiry_date'] > soon_cutoff or (main_rem <= 0 and tot_rem <= 0)):
+                continue
+
+            try:
+                days_left = (datetime.date.fromisoformat(r['expiry_date']) - today).days
+            except ValueError:
+                days_left = 0
+
+            pid = r['product_id']
+            is_next_fefo = False
+            if main_rem > 0 and pid not in first_main_seen:
+                first_main_seen.add(pid)
+                is_next_fefo = True
+
+            if pid not in products_map:
+                products_map[pid] = {
+                    'product_id': pid,
+                    'product_name': r['product_name'],
+                    'category_name': r['category_name'],
+                    'main_stock': max(0, int(r['main_stock'] or 0)),
+                    'branch_stock': max(0, int(r['branch_stock'] or 0)),
+                    'batches': [],
+                    'earliest_expiry': r['expiry_date'],
+                    'main_batched_total': 0,
+                }
+            if r['expiry_date'] < products_map[pid]['earliest_expiry'] and main_rem > 0:
+                products_map[pid]['earliest_expiry'] = r['expiry_date']
+
+            products_map[pid]['main_batched_total'] += main_rem
+            products_map[pid]['batches'].append({
+                'id': r['id'],
+                'expiry_date': r['expiry_date'],
+                'days_left': days_left,
+                'quantity_added': int(r['quantity_added'] or 0),
+                'main_remaining': main_rem,
+                'remaining_quantity': tot_rem,
+                'dispatched_qty': max(0, int(r['quantity_added'] or 0) - main_rem),
+                'invoice_number': r['invoice_number'] or f"PO-{r['id']:04d}",
+                'notes': r['notes'] or '',
+                'created_at': _str_ts(r['created_at']),
+                'is_next_fefo': is_next_fefo,
+            })
+
+        grouped_list = list(products_map.values())
+        grouped_list.sort(key=lambda x: (x['earliest_expiry'] or '9999-12-31', x['product_name']))
+        return grouped_list
 
     def count_unread_admin_alerts(self):
         row = self.db.execute(
@@ -401,9 +531,9 @@ class SqlStore:
             b_cursor = self.db.cursor()
             b_cursor.execute(
                 """INSERT INTO stock_batches
-                   (product_id, quantity_added, remaining_quantity, expiry_date, purchase_price, sell_price, notes, created_by)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (product_id, initial_main_stock, initial_main_stock, expiry_date, purchase_price, sell_price,
+                   (product_id, quantity_added, remaining_quantity, main_remaining, expiry_date, purchase_price, sell_price, notes, created_by)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (product_id, initial_main_stock, initial_main_stock, initial_main_stock, expiry_date, purchase_price, sell_price,
                  'Initial Main Warehouse stock', creator_id),
             )
             batch_id = b_cursor.lastrowid
@@ -443,9 +573,9 @@ class SqlStore:
         b_cursor = self.db.cursor()
         b_cursor.execute("""
             INSERT INTO stock_batches
-            (product_id, quantity_added, remaining_quantity, expiry_date, purchase_price, sell_price, notes, created_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, (product_id, quantity, quantity, expiry_date, unit_purchase, unit_sell, notes or 'Main Warehouse stock-in', creator_id))
+            (product_id, quantity_added, remaining_quantity, main_remaining, expiry_date, purchase_price, sell_price, notes, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (product_id, quantity, quantity, quantity, expiry_date, unit_purchase, unit_sell, notes or 'Main Warehouse stock-in', creator_id))
         batch_id = b_cursor.lastrowid
         inv_num = generate_invoice_number('PO', batch_id)
         self.db.execute("UPDATE stock_batches SET invoice_number = ? WHERE id = ?", (inv_num, batch_id))
@@ -476,6 +606,145 @@ class SqlStore:
             'invoice_number': inv_num,
             'main_stock': new_row['quantity'] if new_row else quantity,
         }, 200
+
+    def add_multiple_expiry_batches(self, product_id, entries, purchase_price, sell_price, notes, creator_id, assign_existing_only=False):
+        prod = self.db.execute(
+            "SELECT id, name, purchase_price, sell_price FROM products WHERE id = ? AND is_active = 1",
+            (product_id,),
+        ).fetchone()
+        if not prod:
+            return False, "Product not found.", None, 404
+
+        clean_entries = []
+        for entry in (entries or []):
+            exp = (entry.get('expiry_date') or '').strip()
+            qty = int(entry.get('quantity') or 0)
+            b_note = (entry.get('notes') or notes or '').strip()
+            if qty <= 0 or not exp:
+                return False, "Every expiry row must have a valid expiry date and positive quantity.", None, 400
+            try:
+                datetime.date.fromisoformat(exp)
+            except ValueError:
+                return False, f"Invalid expiry date format: {exp}", None, 400
+            clean_entries.append({'expiry_date': exp, 'quantity': qty, 'notes': b_note})
+
+        if not clean_entries:
+            return False, "Please add at least one expiry date row.", None, 400
+
+        total_qty = sum(e['quantity'] for e in clean_entries)
+        if assign_existing_only:
+            m_row = self.db.execute(
+                "SELECT quantity FROM stock_levels WHERE product_id = ? AND location = 'main_warehouse'",
+                (product_id,),
+            ).fetchone()
+            curr_main = max(0, m_row['quantity'] if m_row else 0)
+            batched_row = self.db.execute(
+                "SELECT COALESCE(SUM(main_remaining), 0) as s FROM stock_batches WHERE product_id = ?",
+                (product_id,),
+            ).fetchone()
+            unbatched = max(0, curr_main - max(0, batched_row['s'] if batched_row else 0))
+            if total_qty > unbatched:
+                return False, f"Only {unbatched} unbatched units exist in Main Warehouse for {prod['name']}.", None, 400
+
+        unit_purchase = purchase_price if (purchase_price is not None and purchase_price > 0) else float(prod['purchase_price'] or 0)
+        unit_sell = sell_price if (sell_price is not None and sell_price > 0) else float(prod['sell_price'] or 0)
+        if purchase_price is not None and purchase_price >= 0 and not assign_existing_only:
+            unit_purchase = purchase_price
+        if sell_price is not None and sell_price >= 0 and not assign_existing_only:
+            unit_sell = sell_price
+
+        if not assign_existing_only:
+            self.db.execute(
+                "UPDATE products SET purchase_price = ?, sell_price = ? WHERE id = ?",
+                (unit_purchase, unit_sell, product_id),
+            )
+            self.db.execute("""
+                INSERT INTO stock_levels (product_id, location, quantity, updated_at)
+                VALUES (?, 'main_warehouse', ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(product_id, location) DO UPDATE SET
+                    quantity = CASE WHEN stock_levels.quantity < 0 THEN excluded.quantity ELSE stock_levels.quantity + excluded.quantity END,
+                    updated_at = CURRENT_TIMESTAMP
+            """, (product_id, total_qty))
+
+        created_batches = []
+        for item in clean_entries:
+            b_cursor = self.db.cursor()
+            b_cursor.execute("""
+                INSERT INTO stock_batches
+                (product_id, quantity_added, remaining_quantity, main_remaining, expiry_date, purchase_price, sell_price, notes, created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                product_id, item['quantity'], item['quantity'], item['quantity'],
+                item['expiry_date'], unit_purchase, unit_sell,
+                item['notes'] or ('Assigned to existing Main stock' if assign_existing_only else 'Multi-expiry Main Warehouse stock-in'),
+                creator_id,
+            ))
+            bid = b_cursor.lastrowid
+            inv_num = generate_invoice_number('PO', bid)
+            self.db.execute("UPDATE stock_batches SET invoice_number = ? WHERE id = ?", (inv_num, bid))
+            created_batches.append({'batch_id': bid, 'expiry_date': item['expiry_date'], 'quantity': item['quantity'], 'invoice_number': inv_num})
+
+        exp_summary = ', '.join(f"{b['expiry_date']} ({b['quantity']})" for b in created_batches)
+        self.db.execute(
+            "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'EXPIRY_BATCH_ADD', ?)",
+            (creator_id, f"{'Assigned' if assign_existing_only else 'Added'} {len(created_batches)} expiry batches for {prod['name']} ({total_qty} units: {exp_summary})"),
+        )
+        self.db.commit()
+        return True, f"Saved {len(created_batches)} expiry batch(es) for {prod['name']} ({total_qty} total units).", {
+            'product_id': product_id,
+            'product_name': prod['name'],
+            'batches': created_batches,
+            'total_quantity': total_qty,
+        }, 200
+
+    def update_expiry_batch(self, batch_id, new_expiry_date, new_main_remaining, notes, actor_id):
+        batch = self.db.execute(
+            """SELECT sb.*, p.name as product_name
+               FROM stock_batches sb JOIN products p ON sb.product_id = p.id
+               WHERE sb.id = ?""",
+            (batch_id,),
+        ).fetchone()
+        if not batch:
+            return False, "Expiry batch not found.", 404
+        try:
+            datetime.date.fromisoformat(new_expiry_date)
+        except ValueError:
+            return False, "Invalid expiry date format.", 400
+        if new_main_remaining < 0:
+            return False, "Main remaining quantity cannot be negative.", 400
+
+        old_main_rem = max(0, int(batch['main_remaining'] or 0))
+        delta = new_main_remaining - old_main_rem
+        new_tot_rem = max(new_main_remaining, max(0, int(batch['remaining_quantity'] or 0) + delta))
+        new_added = max(int(batch['quantity_added'] or 0), new_main_remaining)
+
+        self.db.execute(
+            """UPDATE stock_batches
+               SET expiry_date = ?, main_remaining = ?, remaining_quantity = ?, quantity_added = ?, notes = ?, is_alert_dismissed = 0
+               WHERE id = ?""",
+            (new_expiry_date, new_main_remaining, new_tot_rem, new_added, notes or batch['notes'], batch_id),
+        )
+        if delta != 0:
+            m_row = self.db.execute(
+                "SELECT quantity FROM stock_levels WHERE product_id = ? AND location = 'main_warehouse'",
+                (batch['product_id'],),
+            ).fetchone()
+            cur_main = max(0, m_row['quantity'] if m_row else 0)
+            upd_main = max(0, cur_main + delta)
+            self.db.execute("""
+                INSERT INTO stock_levels (product_id, location, quantity, updated_at)
+                VALUES (?, 'main_warehouse', ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(product_id, location) DO UPDATE SET
+                    quantity = excluded.quantity,
+                    updated_at = CURRENT_TIMESTAMP
+            """, (batch['product_id'], upd_main))
+
+        self.db.execute(
+            "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'EXPIRY_BATCH_EDIT', ?)",
+            (actor_id, f"Updated {batch['product_name']} batch #{batch_id}: Exp {batch['expiry_date']}->{new_expiry_date}, Main Left {old_main_rem}->{new_main_remaining}"),
+        )
+        self.db.commit()
+        return True, f"Updated {batch['product_name']} batch ({new_expiry_date}: {new_main_remaining} pcs in Main).", 200
 
     def update_product(self, product_id, name, category_id, threshold, purchase_price, sell_price, actor_id=None):
         self.db.execute(
@@ -513,7 +782,53 @@ class SqlStore:
     # ------------------------------------------
     # Dispatch & Transfers
     # ------------------------------------------
-    def execute_main_to_branch_dispatch(self, product_id, quantity, notes, actor_id, actor_name, actor_role):
+    def _allocate_main_batches(self, product_id, quantity, specific_batch_id=None):
+        """Allocates Main Warehouse stock in FEFO order (earliest expiry first), or from a chosen batch."""
+        breakdown = []
+        if specific_batch_id:
+            b = self.db.execute(
+                "SELECT id, expiry_date, main_remaining FROM stock_batches WHERE id = ? AND product_id = ?",
+                (specific_batch_id, product_id),
+            ).fetchone()
+            if not b:
+                return False, "Selected expiry batch not found for this product.", [], ""
+            avail_b = max(0, int(b['main_remaining'] or 0))
+            if quantity > avail_b:
+                return False, f"Batch Exp {b['expiry_date']} only has {avail_b} units left in Main Warehouse.", [], ""
+            self.db.execute(
+                "UPDATE stock_batches SET main_remaining = main_remaining - ? WHERE id = ?",
+                (quantity, b['id']),
+            )
+            breakdown.append({'batch_id': b['id'], 'expiry_date': b['expiry_date'], 'qty': int(quantity)})
+            return True, "", breakdown, f"{b['expiry_date']} ({quantity})"
+
+        batches = self.db.execute("""
+            SELECT id, expiry_date, main_remaining
+            FROM stock_batches
+            WHERE product_id = ? AND main_remaining > 0
+            ORDER BY expiry_date ASC, id ASC
+        """, (product_id,)).fetchall()
+
+        rem = int(quantity)
+        for b in batches:
+            if rem <= 0:
+                break
+            avail_b = max(0, int(b['main_remaining'] or 0))
+            if avail_b <= 0:
+                continue
+            take = min(avail_b, rem)
+            self.db.execute(
+                "UPDATE stock_batches SET main_remaining = CASE WHEN main_remaining >= ? THEN main_remaining - ? ELSE 0 END WHERE id = ?",
+                (take, take, b['id']),
+            )
+            breakdown.append({'batch_id': b['id'], 'expiry_date': b['expiry_date'], 'qty': take})
+            rem -= take
+
+        summary = ', '.join(f"{x['expiry_date']} ({x['qty']})" for x in breakdown) if breakdown else ''
+        return True, "", breakdown, summary
+
+    def execute_main_to_branch_dispatch(self, product_id, quantity, notes, actor_id, actor_name, actor_role,
+                                        batch_id=None, dispatch_group=None, commit=True):
         prod = self.db.execute(
             "SELECT id, name, purchase_price, sell_price FROM products WHERE id = ? AND is_active = 1",
             (product_id,),
@@ -535,7 +850,12 @@ class SqlStore:
                 (product_id,),
             ).fetchone()
             avail = max(0, src_row['quantity'] if src_row else 0)
-            return False, f"Insufficient stock! Available at Main Warehouse: {avail} units. You requested {quantity}.", None
+            return False, f"Insufficient stock for {prod['name']}! Available at Main Warehouse: {avail} units. Requested: {quantity}.", None
+
+        ok_b, err_b, breakdown, expiry_summary = self._allocate_main_batches(product_id, quantity, specific_batch_id=batch_id)
+        if not ok_b:
+            self.db.rollback()
+            return False, f"{prod['name']}: {err_b}", None
 
         new_src_row = self.db.execute(
             "SELECT quantity FROM stock_levels WHERE product_id = ? AND location = 'main_warehouse'",
@@ -546,42 +866,96 @@ class SqlStore:
         t_cursor = self.db.cursor()
         t_cursor.execute(
             """INSERT INTO stock_transfers
-               (product_id, from_location, to_location, quantity, status, unit_purchase_price, unit_sell_price, notes, created_by)
-               VALUES (?, 'main_warehouse', 'branch_warehouse', ?, 'pending', ?, ?, ?, ?)""",
-            (product_id, quantity, float(prod['purchase_price'] or 0), float(prod['sell_price'] or 0), notes, actor_id),
+               (product_id, from_location, to_location, quantity, status, unit_purchase_price, unit_sell_price,
+                expiry_summary, batch_breakdown_json, dispatch_group, notes, created_by)
+               VALUES (?, 'main_warehouse', 'branch_warehouse', ?, 'pending', ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                product_id, quantity, float(prod['purchase_price'] or 0), float(prod['sell_price'] or 0),
+                expiry_summary or None, json.dumps(breakdown) if breakdown else None,
+                dispatch_group or None, notes, actor_id,
+            ),
         )
         transfer_id = t_cursor.lastrowid
         inv_num = generate_invoice_number('TR', transfer_id)
         self.db.execute("UPDATE stock_transfers SET invoice_number = ? WHERE id = ?", (inv_num, transfer_id))
 
         prod_name = prod['name']
+        exp_tag = f" [Exp: {expiry_summary}]" if expiry_summary else ""
         self.db.execute(
             """INSERT INTO notifications (transfer_id, from_user, to_role, message, notif_type, product_id)
                VALUES (?, ?, 'user', ?, 'dispatch', ?)""",
             (transfer_id, actor_id,
-             f"Main Warehouse dispatched {quantity} units of {prod_name} ({inv_num}). Please confirm receipt.",
+             f"Main Warehouse dispatched {quantity} units of {prod_name}{exp_tag} ({inv_num}). Please confirm receipt.",
              product_id),
         )
 
         if actor_role == 'dispatcher':
             self.create_admin_alert(
                 actor_id,
-                f"Warehouse Manager {actor_name} dispatched {quantity} units of {prod_name} to Branch ({inv_num}).",
+                f"Warehouse Manager {actor_name} dispatched {quantity} units of {prod_name}{exp_tag} to Branch ({inv_num}).",
                 notif_type='dispatch', transfer_id=transfer_id, product_id=product_id,
             )
 
         self.db.execute(
             "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'DISPATCH', ?)",
-            (actor_id, f"Dispatched {quantity} units of {prod_name} Main -> Branch ({inv_num})"),
+            (actor_id, f"Dispatched {quantity} units of {prod_name}{exp_tag} Main -> Branch ({inv_num})"),
         )
-        self.db.commit()
+        if commit:
+            self.db.commit()
 
         return True, f"Dispatched {quantity} units of {prod_name} to Branch Warehouse ({inv_num}).", {
             'transfer_id': transfer_id,
             'invoice_number': inv_num,
+            'dispatch_group': dispatch_group,
+            'product_id': product_id,
             'product_name': prod_name,
             'quantity': quantity,
+            'expiry_summary': expiry_summary,
             'remaining_main': remaining_main,
+            'main_batches': self.get_main_batches_by_product().get(product_id, []),
+        }
+
+    def execute_multi_dispatch(self, items, notes, actor_id, actor_name, actor_role):
+        """Atomically dispatches unlimited products with FEFO expiry allocation in one batch."""
+        if not items or not isinstance(items, list):
+            return False, "Please add at least one product to the dispatch list.", None
+
+        clean_items = []
+        for idx, raw in enumerate(items):
+            try:
+                pid = int(raw.get('product_id') or 0)
+                qty = int(raw.get('quantity') or 0)
+            except (TypeError, ValueError):
+                return False, f"Invalid product or quantity on line {idx + 1}.", None
+            bid = raw.get('batch_id')
+            try:
+                bid = int(bid) if bid not in (None, '', 0, '0', 'auto') else None
+            except (TypeError, ValueError):
+                bid = None
+            if pid <= 0 or qty <= 0:
+                return False, f"Line {idx + 1}: product and positive quantity required.", None
+            clean_items.append({'product_id': pid, 'quantity': qty, 'batch_id': bid})
+
+        group_code = f"DSP-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        results = []
+        for entry in clean_items:
+            ok, msg, info = self.execute_main_to_branch_dispatch(
+                entry['product_id'], entry['quantity'], notes,
+                actor_id, actor_name, actor_role,
+                batch_id=entry['batch_id'], dispatch_group=group_code, commit=False,
+            )
+            if not ok:
+                self.db.rollback()
+                return False, msg, None
+            results.append(info)
+
+        self.db.commit()
+        total_units = sum(r['quantity'] for r in results)
+        return True, f"Dispatched {len(results)} product(s) ({total_units} total units) to Branch Warehouse ({group_code}).", {
+            'dispatch_group': group_code,
+            'count': len(results),
+            'total_units': total_units,
+            'dispatches': results,
         }
 
     def list_transfers(self, limit=50, to_location=None, statuses=None):
@@ -733,7 +1107,7 @@ class SqlStore:
                 'branch_stock': new_branch_qty,
             }, 200
 
-        # action == 'not_received' -> restore Main stock atomically
+        # action == 'not_received' -> restore Main stock & Main expiry batches atomically
         self.db.execute("""
             INSERT INTO stock_levels (product_id, location, quantity, updated_at)
             VALUES (?, ?, ?, CURRENT_TIMESTAMP)
@@ -741,6 +1115,19 @@ class SqlStore:
                 quantity = CASE WHEN stock_levels.quantity < 0 THEN excluded.quantity ELSE stock_levels.quantity + excluded.quantity END,
                 updated_at = CURRENT_TIMESTAMP
         """, (transfer['product_id'], transfer['from_location'], transfer['quantity']))
+
+        if transfer['batch_breakdown_json']:
+            try:
+                for b_item in json.loads(transfer['batch_breakdown_json']):
+                    bid = int(b_item.get('batch_id') or 0)
+                    bqty = int(b_item.get('qty') or 0)
+                    if bid > 0 and bqty > 0:
+                        self.db.execute(
+                            "UPDATE stock_batches SET main_remaining = main_remaining + ? WHERE id = ?",
+                            (bqty, bid),
+                        )
+            except Exception:
+                pass
 
         self.create_admin_alert(
             staff_id,
@@ -758,6 +1145,19 @@ class SqlStore:
             'status': 'not_received',
             'transfer_id': transfer_id,
         }, 200
+
+    def confirm_all_pending_transfers(self, staff_id, staff_name):
+        pending = self.db.execute(
+            "SELECT id FROM stock_transfers WHERE to_location = 'branch_warehouse' AND status = 'pending' ORDER BY id ASC"
+        ).fetchall()
+        if not pending:
+            return False, "No pending deliveries to confirm.", 0
+        confirmed = 0
+        for row in pending:
+            ok, _, _, _ = self.confirm_transfer_receive(row['id'], 'received', 'Bulk confirmed by staff', staff_id, staff_name)
+            if ok:
+                confirmed += 1
+        return True, f"Confirmed receipt of {confirmed} pending shipment(s)! Stock added to Branch.", confirmed
 
     # ------------------------------------------
     # Daily Inventory, Staff Sold, Short Alert & Corrections
@@ -1453,6 +1853,7 @@ class SqlStore:
                     ('From', t['from_location'].replace('_', ' ').title()),
                     ('To', t['to_location'].replace('_', ' ').title()),
                     ('Status', t['status'].replace('_', ' ').title()),
+                    ('Expiry Batch', t['expiry_summary'] or '-'),
                     ('Dispatched By', t['creator_name'] or '-'),
                     ('Confirmed By', t['receiver_name'] or 'Pending'),
                     ('Notes', t['notes'] or '-'),
@@ -1460,6 +1861,7 @@ class SqlStore:
                 'items': [{
                     'name': t['product_name'],
                     'category': t['category_name'],
+                    'expiry_summary': t['expiry_summary'] or '-',
                     'quantity': qty,
                     'purchase_price': p_price,
                     'sell_price': s_price,
@@ -1468,6 +1870,58 @@ class SqlStore:
                 }],
                 'total_purchase': qty * p_price,
                 'total_sell': qty * s_price,
+            }
+
+        if inv_type == 'group':
+            rows = self.db.execute("""
+                SELECT st.*, p.name as product_name, c.name as category_name,
+                       u1.name as creator_name, u2.name as receiver_name
+                FROM stock_transfers st
+                JOIN products p ON st.product_id = p.id
+                JOIN categories c ON p.category_id = c.id
+                LEFT JOIN users u1 ON st.created_by = u1.id
+                LEFT JOIN users u2 ON st.received_by = u2.id
+                WHERE st.dispatch_group = ?
+                ORDER BY st.id ASC
+            """, (str(record_id),)).fetchall()
+            if not rows:
+                return None
+            first = rows[0]
+            items = []
+            tot_p = 0.0
+            tot_s = 0.0
+            for t in rows:
+                q = int(t['quantity'])
+                pp = float(t['unit_purchase_price'] or 0)
+                sp = float(t['unit_sell_price'] or 0)
+                tot_p += q * pp
+                tot_s += q * sp
+                items.append({
+                    'name': t['product_name'],
+                    'category': t['category_name'],
+                    'expiry_summary': t['expiry_summary'] or '-',
+                    'quantity': q,
+                    'purchase_price': pp,
+                    'sell_price': sp,
+                    'line_purchase': q * pp,
+                    'line_sell': q * sp,
+                })
+            return {
+                'title': 'Combined Dispatch Invoice',
+                'invoice_number': str(record_id),
+                'inv_type': 'group',
+                'record_id': str(record_id),
+                'meta': [
+                    ('Date', _str_ts(first['created_at'])[:16]),
+                    ('From', 'Main Warehouse'),
+                    ('To', 'Branch Warehouse'),
+                    ('Total Items', str(len(items))),
+                    ('Dispatched By', first['creator_name'] or '-'),
+                    ('Notes', first['notes'] or '-'),
+                ],
+                'items': items,
+                'total_purchase': tot_p,
+                'total_sell': tot_s,
             }
 
         b = self.db.execute("""

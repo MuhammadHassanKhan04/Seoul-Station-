@@ -503,6 +503,151 @@ def admin_product_delete(product_id):
     return redirect(url_for('admin_products'))
 
 
+# --- Expiry & Multi-Batch Tracker (Admin Only) ---
+@app.route('/admin/expiry')
+@admin_required
+def admin_expiry():
+    store = get_store()
+    category_id = request.args.get('category', type=int)
+    search = request.args.get('search', '').strip()
+    status_filter = request.args.get('status', 'active')
+    if status_filter not in ('active', 'main', 'soon', 'all'):
+        status_filter = 'active'
+
+    categories = store.list_categories()
+    products = store.list_products_with_stock()
+    expiry_groups = store.list_expiry_tracker_data(category_id=category_id, search=search, status_filter=status_filter)
+    main_batches_map = store.get_main_batches_by_product()
+    today_str = datetime.date.today().isoformat()
+    soon_cutoff = (datetime.date.today() + datetime.timedelta(days=14)).isoformat()
+
+    return render_template(
+        'admin/expiry.html',
+        categories=categories,
+        products=products,
+        expiry_groups=expiry_groups,
+        main_batches_map=main_batches_map,
+        selected_category=category_id,
+        search=search,
+        status_filter=status_filter,
+        today_str=today_str,
+        soon_cutoff=soon_cutoff,
+    )
+
+
+@app.route('/admin/expiry/add', methods=['POST'])
+@admin_required
+def admin_expiry_add():
+    store = get_store()
+    if request.is_json:
+        body = request.get_json(silent=True) or {}
+        product_id = body.get('product_id')
+        entries = body.get('entries') or []
+        purchase_price = body.get('purchase_price')
+        sell_price = body.get('sell_price')
+        notes = (body.get('notes') or '').strip()
+        assign_existing_only = bool(body.get('assign_existing_only'))
+    else:
+        product_id = request.form.get('product_id', type=int)
+        purchase_price = request.form.get('purchase_price', type=float)
+        sell_price = request.form.get('sell_price', type=float)
+        notes = request.form.get('notes', '').strip()
+        assign_existing_only = request.form.get('assign_existing_only') == '1'
+        items_json = request.form.get('entries_json')
+        if items_json:
+            try:
+                entries = json.loads(items_json)
+            except Exception:
+                entries = []
+        else:
+            dates = request.form.getlist('expiry_date[]') or request.form.getlist('expiry_date')
+            qtys = request.form.getlist('quantity[]') or request.form.getlist('quantity')
+            entries = [{'expiry_date': d, 'quantity': q} for d, q in zip(dates, qtys)]
+
+    try:
+        product_id = int(product_id or 0)
+    except (TypeError, ValueError):
+        product_id = 0
+
+    if not product_id:
+        msg = "Please select a product."
+        if is_ajax() or request.is_json:
+            return jsonify({'ok': False, 'error': msg}), 400
+        flash(msg, "danger")
+        return redirect(url_for('admin_expiry'))
+
+    ok, msg, info, status = store.add_multiple_expiry_batches(
+        product_id, entries, purchase_price, sell_price, notes, session['user_id'],
+        assign_existing_only=assign_existing_only,
+    )
+    if is_ajax() or request.is_json:
+        return jsonify({'ok': ok, 'message': msg, 'error': None if ok else msg, 'data': info}), status
+    flash(msg, "success" if ok else "danger")
+    return redirect(url_for('admin_expiry'))
+
+
+@app.route('/admin/expiry/edit/<int:batch_id>', methods=['POST'])
+@admin_required
+def admin_expiry_edit(batch_id):
+    expiry_date = request.form.get('expiry_date', '').strip()
+    main_remaining = request.form.get('main_remaining', type=int)
+    notes = request.form.get('notes', '').strip()
+    if main_remaining is None:
+        flash("Valid Main Warehouse quantity is required.", "danger")
+        return redirect(url_for('admin_expiry'))
+
+    ok, msg, _ = get_store().update_expiry_batch(batch_id, expiry_date, main_remaining, notes, session['user_id'])
+    flash(msg, "success" if ok else "danger")
+    return redirect(url_for('admin_expiry'))
+
+
+def _handle_transfer_post(store, redirect_endpoint):
+    """Shared single-item & unlimited multi-item dispatch handler for Admin & Dispatcher."""
+    actor_id = session['user_id']
+    actor_name = session.get('user_name', 'Admin')
+    actor_role = session.get('user_role', 'admin')
+
+    payload = request.get_json(silent=True) if request.is_json else None
+    items = None
+    notes = ''
+    if payload is not None:
+        items = payload.get('items')
+        notes = (payload.get('notes') or '').strip()
+    elif request.form.get('items_json'):
+        try:
+            items = json.loads(request.form.get('items_json', '[]'))
+        except Exception:
+            items = []
+        notes = request.form.get('notes', '').strip()
+
+    if items is not None:
+        ok, msg, info = store.execute_multi_dispatch(items, notes, actor_id, actor_name, actor_role)
+        if is_ajax() or request.is_json:
+            return jsonify({'ok': ok, 'message': msg, 'error': None if ok else msg, 'data': info}), (200 if ok else 400)
+        flash(msg, "success" if ok else "danger")
+        return redirect(url_for(redirect_endpoint))
+
+    product_id = request.form.get('product_id', type=int)
+    quantity = request.form.get('quantity', type=int)
+    batch_id = request.form.get('batch_id', type=int)
+    notes = request.form.get('notes', '').strip()
+
+    if not product_id or not quantity or quantity <= 0:
+        msg = "Please select a product and enter a valid positive quantity."
+        if is_ajax():
+            return jsonify({'ok': False, 'error': msg}), 400
+        flash(msg, "danger")
+        return redirect(url_for(redirect_endpoint))
+
+    ok, msg, info = store.execute_main_to_branch_dispatch(
+        product_id, quantity, notes, actor_id, actor_name, actor_role, batch_id=batch_id
+    )
+    if is_ajax():
+        return jsonify({'ok': ok, 'message': msg, 'error': None if ok else msg, 'data': info}), (200 if ok else 400)
+    flash(msg, "success" if ok else "danger")
+    return redirect(url_for(redirect_endpoint))
+
+
 # --- Dispatch (Admin & Dispatcher: Main Warehouse -> Branch Warehouse ONLY) ---
 @app.route('/admin/transfer', methods=['GET', 'POST'])
 @admin_required
@@ -510,35 +655,20 @@ def admin_transfer():
     store = get_store()
 
     if request.method == 'POST':
-        product_id = request.form.get('product_id', type=int)
-        quantity = request.form.get('quantity', type=int)
-        notes = request.form.get('notes', '').strip()
-
-        if not product_id or not quantity or quantity <= 0:
-            msg = "Please select a product and enter a valid positive quantity."
-            if is_ajax():
-                return jsonify({'ok': False, 'error': msg}), 400
-            flash(msg, "danger")
-            return redirect(url_for('admin_transfer'))
-
-        ok, msg, info = store.execute_main_to_branch_dispatch(
-            product_id, quantity, notes,
-            session['user_id'], session.get('user_name', 'Admin'), session.get('user_role', 'admin')
-        )
-        if is_ajax():
-            return jsonify({'ok': ok, 'message': msg, 'error': None if ok else msg, 'data': info}), (200 if ok else 400)
-        flash(msg, "success" if ok else "danger")
-        return redirect(url_for('admin_transfer'))
+        return _handle_transfer_post(store, 'admin_transfer')
 
     categories = store.list_categories()
     products = store.list_products_with_stock()
-    transfers = store.list_transfers(limit=50)
+    transfers = store.list_transfers(limit=60)
+    main_batches_map = store.get_main_batches_by_product()
 
     return render_template(
         'admin/transfer.html',
         categories=categories,
         products=products,
         transfers=transfers,
+        main_batches_map=main_batches_map,
+        main_batches_json=json.dumps(main_batches_map),
     )
 
 
@@ -795,36 +925,41 @@ def export_stock_pdf():
     )
 
 
-# --- Invoices (Transfer & Stock-In Batch) ---
-@app.route('/invoice/<inv_type>/<int:record_id>')
+# --- Invoices (Transfer, Stock-In Batch, & Combined Multi-Dispatch Group) ---
+def _resolve_invoice_payload(store, inv_type, record_id):
+    if inv_type not in ('transfer', 'batch', 'group'):
+        return None, "Invalid invoice type."
+    if inv_type == 'batch' and session.get('user_role') != 'admin':
+        return None, "Unauthorized."
+    if inv_type == 'group':
+        payload = store.get_invoice_payload('group', str(record_id))
+    else:
+        try:
+            rec_int = int(record_id)
+        except (TypeError, ValueError):
+            return None, "Invoice not found."
+        payload = store.get_invoice_payload(inv_type, rec_int)
+    if not payload:
+        return None, "Invoice not found."
+    return payload, None
+
+
+@app.route('/invoice/<inv_type>/<record_id>')
 @dispatcher_or_admin_required
 def view_invoice(inv_type, record_id):
-    if inv_type not in ('transfer', 'batch'):
-        flash("Invalid invoice type.", "danger")
+    payload, err = _resolve_invoice_payload(get_store(), inv_type, record_id)
+    if err:
+        flash(err, "danger")
         return redirect(url_for('dashboard'))
-    if inv_type == 'batch' and session.get('user_role') != 'admin':
-        flash("Unauthorized.", "danger")
-        return redirect(url_for('dashboard'))
-
-    payload = get_store().get_invoice_payload(inv_type, record_id)
-    if not payload:
-        flash("Invoice not found.", "danger")
-        return redirect(url_for('dashboard'))
-
     return render_template('invoice.html', inv=payload)
 
 
-@app.route('/invoice/<inv_type>/<int:record_id>/pdf')
+@app.route('/invoice/<inv_type>/<record_id>/pdf')
 @dispatcher_or_admin_required
 def download_invoice_pdf(inv_type, record_id):
-    if inv_type not in ('transfer', 'batch'):
-        return redirect(url_for('dashboard'))
-    if inv_type == 'batch' and session.get('user_role') != 'admin':
-        return redirect(url_for('dashboard'))
-
-    payload = get_store().get_invoice_payload(inv_type, record_id)
-    if not payload:
-        flash("Invoice not found.", "danger")
+    payload, err = _resolve_invoice_payload(get_store(), inv_type, record_id)
+    if err:
+        flash(err, "danger")
         return redirect(url_for('dashboard'))
 
     pdf_bytes = pdf_utils.build_invoice_pdf(
@@ -843,7 +978,7 @@ def download_invoice_pdf(inv_type, record_id):
     )
 
 
-@app.route('/admin/invoice/<inv_type>/<int:record_id>/email', methods=['POST'])
+@app.route('/admin/invoice/<inv_type>/<record_id>/email', methods=['POST'])
 @admin_required
 def email_invoice_pdf(inv_type, record_id):
     to_email = request.form.get('to_email', '').strip()
@@ -855,9 +990,9 @@ def email_invoice_pdf(inv_type, record_id):
         return redirect(url_for('view_invoice', inv_type=inv_type, record_id=record_id))
 
     store = get_store()
-    payload = store.get_invoice_payload(inv_type, record_id)
-    if not payload:
-        msg = "Invoice not found."
+    payload, err = _resolve_invoice_payload(store, inv_type, record_id)
+    if err or not payload:
+        msg = err or "Invoice not found."
         if is_ajax():
             return jsonify({'ok': False, 'error': msg}), 404
         flash(msg, "danger")
@@ -989,35 +1124,20 @@ def dispatcher_transfer():
 
     store = get_store()
     if request.method == 'POST':
-        product_id = request.form.get('product_id', type=int)
-        quantity = request.form.get('quantity', type=int)
-        notes = request.form.get('notes', '').strip()
-
-        if not product_id or not quantity or quantity <= 0:
-            msg = "Please select a product and enter a valid positive quantity."
-            if is_ajax():
-                return jsonify({'ok': False, 'error': msg}), 400
-            flash(msg, "danger")
-            return redirect(url_for('dispatcher_transfer'))
-
-        ok, msg, info = store.execute_main_to_branch_dispatch(
-            product_id, quantity, notes,
-            session['user_id'], session.get('user_name', 'Manager'), session.get('user_role', 'dispatcher')
-        )
-        if is_ajax():
-            return jsonify({'ok': ok, 'message': msg, 'error': None if ok else msg, 'data': info}), (200 if ok else 400)
-        flash(msg, "success" if ok else "danger")
-        return redirect(url_for('dispatcher_transfer'))
+        return _handle_transfer_post(store, 'dispatcher_transfer')
 
     categories = store.list_categories()
     products = store.list_products_with_stock()
-    transfers = store.list_transfers(limit=50)
+    transfers = store.list_transfers(limit=60)
+    main_batches_map = store.get_main_batches_by_product()
 
     return render_template(
         'dispatcher/transfer.html',
         categories=categories,
         products=products,
         transfers=transfers,
+        main_batches_map=main_batches_map,
+        main_batches_json=json.dumps(main_batches_map),
     )
 
 
@@ -1254,6 +1374,20 @@ def receive_action(transfer_id):
     return redirect(url_for('receive_stock'))
 
 
+@app.route('/user/receive/all', methods=['POST'])
+@login_required
+def receive_all_pending():
+    if session.get('user_role') == 'dispatcher':
+        return redirect(url_for('dispatcher_dashboard'))
+    ok, msg, count = get_store().confirm_all_pending_transfers(
+        session['user_id'], session.get('user_name', 'Staff')
+    )
+    if is_ajax():
+        return jsonify({'ok': ok, 'message': msg, 'error': None if ok else msg, 'confirmed': count}), (200 if ok else 400)
+    flash(msg, "success" if ok else "info")
+    return redirect(url_for('receive_stock'))
+
+
 # --- User History (Read-Only Deliveries & Sales History) ---
 @app.route('/user/history')
 @login_required
@@ -1283,8 +1417,15 @@ def user_history():
 @app.route('/api/stock-data')
 @login_required
 def api_stock_data():
-    products = get_store().list_products_with_stock()
-    return jsonify([dict(p) for p in products])
+    store = get_store()
+    products = store.list_products_with_stock()
+    batches_map = store.get_main_batches_by_product()
+    payload = []
+    for p in products:
+        d = dict(p)
+        d['main_batches'] = batches_map.get(p['id'], [])
+        payload.append(d)
+    return jsonify(payload)
 
 
 @app.route('/api/pending-transfers')
