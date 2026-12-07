@@ -296,6 +296,31 @@ def admin_dashboard():
     )
 
 
+@app.route('/admin/data/reset', methods=['POST'])
+@admin_required
+def admin_reset_all_data():
+    """Admin-only full operational data wipe (resets stock, batches, transfers, sheets, alerts, logs & prices)."""
+    if request.is_json:
+        confirm_text = ((request.get_json(silent=True) or {}).get('confirm_text') or '').strip().upper()
+    else:
+        confirm_text = (request.form.get('confirm_text') or '').strip().upper()
+
+    if confirm_text != 'DELETE':
+        msg = "Type DELETE in uppercase to confirm resetting all operational data."
+        if is_ajax() or request.is_json:
+            return jsonify({'ok': False, 'error': msg}), 400
+        flash(msg, "danger")
+        return redirect(url_for('admin_dashboard'))
+
+    get_store().reset_all_operational_data()
+    session['unread_count'] = 0
+    msg = "All operational stock, expiry batches, transfers, sheets, alerts, and history have been deleted cleanly."
+    if is_ajax() or request.is_json:
+        return jsonify({'ok': True, 'message': msg}), 200
+    flash(msg, "success")
+    return redirect(url_for('admin_dashboard'))
+
+
 # --- User Management (Admin Only - No Hard Deletion) ---
 @app.route('/admin/users')
 @admin_required

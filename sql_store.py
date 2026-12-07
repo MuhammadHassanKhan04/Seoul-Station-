@@ -1674,6 +1674,13 @@ class SqlStore:
         self.db.commit()
         return prod_name, old_quantity
 
+    def reset_all_operational_data(self):
+        """Deletes all stock levels, batches, transfers, sheets, alerts, logs, and resets product prices."""
+        import database
+        database.reset_all_stock(self.db)
+        self.db.execute("UPDATE products SET purchase_price = 0, sell_price = 0")
+        self.db.commit()
+
     def list_corrections(self, limit=50):
         return self.db.execute("""
             SELECT sc.*, p.name as product_name, c.name as category_name, u.name as creator_name

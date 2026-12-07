@@ -519,6 +519,15 @@ def run_backend_suite(backend_label):
         r_blocked = login(deact_client, 'test_staff@seoulstation.com', 'staff123')
         assert_true('/login' in (r_blocked.location or '') or r_blocked.status_code == 200, "Deactivated user allowed login!")
 
+        # Admin-only Delete All Data (/admin/data/reset)
+        assert_true(disp_client.post('/admin/data/reset', data={'confirm_text': 'DELETE'}).status_code == 302, "Dispatcher should not access admin data reset")
+        r_bad_reset = admin_client.post('/admin/data/reset', data={'confirm_text': 'NOPE'}, headers={'X-Requested-With': 'XMLHttpRequest'})
+        assert_true(r_bad_reset.status_code == 400 and not r_bad_reset.get_json()['ok'], "Reset should reject missing DELETE confirmation")
+        r_ok_reset = admin_client.post('/admin/data/reset', data={'confirm_text': 'DELETE'}, headers={'X-Requested-With': 'XMLHttpRequest'})
+        assert_true(r_ok_reset.status_code == 200 and r_ok_reset.get_json()['ok'], f"Admin data reset failed: {r_ok_reset.data}")
+        summary_after_reset = admin_client.get('/api/dashboard-summary').get_json()
+        assert_true(summary_after_reset['total_units'] == 0 and summary_after_reset['total_main_units'] == 0 and summary_after_reset['total_branch_units'] == 0, f"Stock not zeroed after reset: {summary_after_reset}")
+
         print(f"[{backend_label}] PASSED 100%!")
 
     finally:

@@ -12,6 +12,7 @@
         <a href="{{ url_for('admin_export_pdf', dataset='products') }}" class="btn btn-outline-secondary">Download Stock PDF</a>
         <a href="{{ url_for('admin_products') }}" class="btn btn-outline-secondary">Add Main Stock</a>
         <a href="{{ url_for('admin_transfer') }}" class="btn btn-primary">Dispatch to Branch</a>
+        <button type="button" class="btn btn-outline-danger" data-bs-toggle="modal" data-bs-target="#resetDataModal">Delete All Data</button>
     </div>
 </div>
 
@@ -220,6 +221,34 @@
                     {% endfor %}
                 </tbody>
             </table>
+        </div>
+    </div>
+</div>
+
+<!-- Delete All Data Confirmation Modal -->
+<div class="modal fade" id="resetDataModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <form method="POST" action="{{ url_for('admin_reset_all_data') }}">
+                <div class="modal-header">
+                    <h5 class="modal-title h6 fw-bold text-danger">Delete All Stock &amp; Transaction Data</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="small text-muted mb-2">
+                        This permanently deletes all stock quantities (Main &amp; Branch reset to <strong>0</strong>), expiry batches, transfers, invoices, closed sheets, alerts, corrections, activity logs, and resets product prices to 0.
+                    </p>
+                    <p class="small text-dark fw-medium mb-3">
+                        User accounts and the product catalog will stay intact so you can start fresh immediately.
+                    </p>
+                    <label class="form-label">Type <strong>DELETE</strong> to confirm</label>
+                    <input type="text" name="confirm_text" class="form-control" placeholder="DELETE" autocomplete="off" required>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-danger">Confirm Delete Data</button>
+                </div>
+            </form>
         </div>
     </div>
 </div>
