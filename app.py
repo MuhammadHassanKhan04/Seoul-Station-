@@ -392,6 +392,19 @@ def admin_user_delete(user_id):
     return redirect(url_for('admin_users'))
 
 
+@app.route('/admin/users/remove/<int:user_id>', methods=['POST'])
+@admin_required
+def admin_user_remove(user_id):
+    """Deletes unused users directly or removes users with history from active access while keeping records."""
+    if user_id == session.get('user_id'):
+        flash("You cannot delete your own active admin account.", "warning")
+        return redirect(url_for('admin_users'))
+
+    ok, msg = get_store().delete_user_account(user_id, actor_id=session['user_id'])
+    flash(msg, "success" if ok else "danger")
+    return redirect(url_for('admin_users'))
+
+
 # --- Product & Main Warehouse Stock Management ---
 @app.route('/admin/products')
 @admin_required

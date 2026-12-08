@@ -66,7 +66,7 @@ class SqlStore:
 
     def list_users(self):
         return self.db.execute(
-            "SELECT id, name, email, role, is_active, created_at FROM users ORDER BY role, name"
+            "SELECT id, name, email, role, is_active, created_at FROM users WHERE is_active >= 0 ORDER BY role, name"
         ).fetchall()
 
     def create_user(self, name, email, password_hash, role, creator_id):
@@ -120,6 +120,52 @@ class SqlStore:
                 (actor_id, f"Deactivated user #{user_id}"),
             )
         self.db.commit()
+
+    def delete_user_account(self, user_id, actor_id=None):
+        """Hard-deletes an unused user, or hides & revokes access while freeing email if history exists."""
+        user = self.db.execute("SELECT id, name, email FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not user:
+            return False, "User not found."
+
+        ref_checks = [
+            ("stock_batches", "created_by"),
+            ("stock_transfers", "created_by"),
+            ("stock_transfers", "received_by"),
+            ("stock_corrections", "created_by"),
+            ("daily_inventory", "created_by"),
+            ("closed_daily_sheets", "staff_id"),
+            ("notifications", "from_user"),
+            ("activity_log", "user_id"),
+        ]
+        has_refs = False
+        for tbl, col in ref_checks:
+            cnt = self.db.execute(f"SELECT COUNT(*) FROM {tbl} WHERE {col} = ?", (user_id,)).fetchone()[0]
+            if cnt > 0:
+                has_refs = True
+                break
+
+        if not has_refs:
+            self.db.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            if actor_id:
+                self.db.execute(
+                    "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'DELETE_USER', ?)",
+                    (actor_id, f"Deleted unused user {user['name']} ({user['email']})"),
+                )
+            self.db.commit()
+            return True, f"User '{user['name']}' permanently deleted."
+
+        freed_email = f"deleted_{user_id}_{user['email']}"
+        self.db.execute(
+            "UPDATE users SET is_active = -1, email = ? WHERE id = ?",
+            (freed_email, user_id),
+        )
+        if actor_id:
+            self.db.execute(
+                "INSERT INTO activity_log (user_id, action, details) VALUES (?, 'DELETE_USER', ?)",
+                (actor_id, f"Deleted user {user['name']} ({user['email']}) (past records preserved)"),
+            )
+        self.db.commit()
+        return True, f"User '{user['name']}' deleted from access list (past activity & records preserved)."
 
     def log_activity(self, user_id, action, details, commit=True):
         self.db.execute(

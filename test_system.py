@@ -46,7 +46,7 @@ def run_backend_suite(backend_label):
     disp_client = ss_app.app.test_client()
     staff_client = ss_app.app.test_client()
 
-    created_user_emails = ['test_disp@seoulstation.com', 'test_staff@seoulstation.com']
+    created_user_emails = ['test_disp@seoulstation.com', 'test_staff@seoulstation.com', 'temp_unused@seoulstation.com']
     created_product_name = '__TEST_SAUCE_2X__'
 
     def _cleanup_test_records():
@@ -59,10 +59,11 @@ def run_backend_suite(backend_label):
             db.execute("DELETE FROM notifications WHERE product_id = ?", (pid,))
         db.execute("DELETE FROM products WHERE name = ?", (created_product_name,))
         for em in created_user_emails:
-            u_ids = [r['id'] for r in db.execute("SELECT id FROM users WHERE LOWER(email) = ?", (em,)).fetchall()]
+            pat = f"%{em}"
+            u_ids = [r['id'] for r in db.execute("SELECT id FROM users WHERE LOWER(email) LIKE ?", (pat,)).fetchall()]
             for uid in u_ids:
                 db.execute("DELETE FROM notifications WHERE from_user = ?", (uid,))
-            db.execute("DELETE FROM users WHERE LOWER(email) = ?", (em,))
+            db.execute("DELETE FROM users WHERE LOWER(email) LIKE ?", (pat,))
         db.execute("DELETE FROM app_settings WHERE setting_key IN ('smtp_host','smtp_port','smtp_user','smtp_pass','smtp_from')")
         db.commit()
         db.close()
@@ -526,6 +527,27 @@ def run_backend_suite(backend_label):
         deact_client = ss_app.app.test_client()
         r_blocked = login(deact_client, 'test_staff@seoulstation.com', 'staff123')
         assert_true('/login' in (r_blocked.location or '') or r_blocked.status_code == 200, "Deactivated user allowed login!")
+
+        # Test Delete User button (/admin/users/remove/<id>):
+        # 1) Create an unused temp user -> should hard-delete completely
+        admin_client.post('/admin/users/add', data={
+            'name': 'Temp Unused User',
+            'email': 'temp_unused@seoulstation.com',
+            'password': 'temp123',
+            'role': 'user',
+        }, follow_redirects=True)
+        with ss_app.app.app_context():
+            temp_u = database.get_store().get_user_by_email('temp_unused@seoulstation.com')
+            assert_true(temp_u is not None, "Temp unused user creation failed")
+            temp_uid = temp_u['id']
+        r_del_temp = admin_client.post(f'/admin/users/remove/{temp_uid}', follow_redirects=True)
+        assert_true(r_del_temp.status_code == 200 and 'temp_unused@seoulstation.com' not in r_del_temp.get_data(as_text=True), "Unused user not removed from /admin/users")
+
+        # 2) Delete staff user with historical records -> hidden from /admin/users list, email freed, audit history kept
+        r_del_hist = admin_client.post(f'/admin/users/remove/{staff_id}', follow_redirects=True)
+        users_page_html = r_del_hist.get_data(as_text=True)
+        assert_true(r_del_hist.status_code == 200 and 'test_staff@seoulstation.com' not in users_page_html, "Deleted user still visible on /admin/users")
+        assert_true('Delete</button>' in users_page_html, "Missing Delete button on /admin/users")
 
         # Admin-only Delete All Data (/admin/data/reset)
         assert_true(disp_client.post('/admin/data/reset', data={'confirm_text': 'DELETE'}).status_code == 302, "Dispatcher should not access admin data reset")

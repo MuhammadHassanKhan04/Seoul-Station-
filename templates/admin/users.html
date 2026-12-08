@@ -64,6 +64,9 @@
                                 <button class="btn btn-sm btn-outline-secondary py-1 px-2" data-bs-toggle="modal" data-bs-target="#editUserModal{{ u.id }}">
                                     Edit
                                 </button>
+                                <form method="POST" action="{{ url_for('admin_user_remove', user_id=u.id) }}" onsubmit="return confirm('Delete user {{ u.name }} ({{ u.email }})? Their access will be removed.');">
+                                    <button type="submit" class="btn btn-sm btn-outline-danger py-1 px-2">Delete</button>
+                                </form>
                             </div>
 
                             <div class="modal fade text-start" id="editUserModal{{ u.id }}" tabindex="-1">
