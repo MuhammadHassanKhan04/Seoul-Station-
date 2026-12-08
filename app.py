@@ -1212,6 +1212,35 @@ def user_dashboard():
     )
 
 
+@app.route('/user/stock-in-hand')
+@login_required
+def user_stock_in_hand():
+    role = session.get('user_role')
+    if role == 'dispatcher':
+        return redirect(url_for('dispatcher_dashboard'))
+
+    today_str = datetime.date.today().isoformat()
+    category_id = request.args.get('category', type=int)
+    search = request.args.get('search', '').strip()
+    filter_mode = request.args.get('filter', 'in_hand')
+    if filter_mode not in ('in_hand', 'soon', 'low_stock', 'all'):
+        filter_mode = 'in_hand'
+
+    data = get_store().get_user_stock_in_hand_data(
+        today_str, category_id=category_id, search=search, filter_mode=filter_mode
+    )
+    return render_template(
+        'user/stock_in_hand.html',
+        items=data['items'],
+        categories=data['categories'],
+        summary=data['summary'],
+        selected_category=category_id,
+        search=search,
+        filter_mode=filter_mode,
+        today_str=today_str,
+    )
+
+
 @app.route('/user/sold/save', methods=['POST'])
 @login_required
 def user_save_sold():

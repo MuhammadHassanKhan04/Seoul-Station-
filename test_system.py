@@ -492,6 +492,14 @@ def run_backend_suite(backend_label):
         recv_all_json = r_recv_all.get_json()
         assert_true(r_recv_all.status_code == 200 and recv_all_json['ok'] and recv_all_json['confirmed'] >= 2, f"Bulk receive-all failed: {recv_all_json}")
 
+        # Verify Staff Stock in Hand page shows remaining branch stock & exact batch expiry countdowns (and zero purchase prices)
+        r_sih = staff_client.get('/user/stock-in-hand')
+        sih_html = r_sih.get_data(as_text=True)
+        assert_true(r_sih.status_code == 200 and 'Branch Stock in Hand' in sih_html, f"GET /user/stock-in-hand failed: {r_sih.status_code}")
+        assert_true(created_product_name in sih_html and second_prod['name'] in sih_html and '2027-06-01' in sih_html, "Stock in Hand missing received branch products or expiry dates")
+        assert_true('Purchase' not in sih_html, "Purchase price leaked onto Staff Stock in Hand page")
+        assert_true(disp_client.get('/user/stock-in-hand', follow_redirects=False).status_code == 302, "Dispatcher should redirect away from /user/stock-in-hand")
+
         with ss_app.app.app_context():
             staff_user = database.get_store().get_user_by_email('test_staff@seoulstation.com')
             staff_id = staff_user['id']

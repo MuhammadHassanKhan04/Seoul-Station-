@@ -204,6 +204,25 @@ class SqlStore:
     def _consume_product_batches(self, product_id, qty_sold):
         if qty_sold <= 0:
             return
+        # Prefer consuming Branch batches in FEFO order; fall back to remaining_quantity for unsplit legacy stock
+        branch_batches = self.db.execute("""
+            SELECT id, branch_remaining
+            FROM stock_batches
+            WHERE product_id = ? AND branch_remaining > 0
+            ORDER BY expiry_date ASC, id ASC
+        """, (product_id,)).fetchall()
+
+        rem_b = qty_sold
+        for b in branch_batches:
+            if rem_b <= 0:
+                break
+            take = min(b['branch_remaining'], rem_b)
+            self.db.execute(
+                "UPDATE stock_batches SET branch_remaining = CASE WHEN branch_remaining >= ? THEN branch_remaining - ? ELSE 0 END WHERE id = ?",
+                (take, take, b['id']),
+            )
+            rem_b -= take
+
         batches = self.db.execute("""
             SELECT id, remaining_quantity
             FROM stock_batches
@@ -233,11 +252,16 @@ class SqlStore:
             (product_id,),
         ).fetchone()
         main_qty = max(0, main_row['quantity'] if main_row else 0)
+        branch_row = self.db.execute(
+            "SELECT quantity FROM stock_levels WHERE product_id = ? AND location = 'branch_warehouse'",
+            (product_id,),
+        ).fetchone()
+        branch_qty = max(0, branch_row['quantity'] if branch_row else 0)
 
         batches = self.db.execute("""
-            SELECT id, remaining_quantity, main_remaining
+            SELECT id, remaining_quantity, main_remaining, branch_remaining
             FROM stock_batches
-            WHERE product_id = ? AND (remaining_quantity > 0 OR main_remaining > 0)
+            WHERE product_id = ? AND (remaining_quantity > 0 OR main_remaining > 0 OR branch_remaining > 0)
             ORDER BY expiry_date ASC, id ASC
         """, (product_id,)).fetchall()
 
@@ -256,6 +280,22 @@ class SqlStore:
                     (red_m, b['id']),
                 )
                 excess_m -= red_m
+
+        branch_sum = sum(max(0, b['branch_remaining']) for b in batches)
+        if branch_sum > branch_qty:
+            excess_b = branch_sum - branch_qty
+            for b in batches:
+                if excess_b <= 0:
+                    break
+                cur_br = max(0, b['branch_remaining'])
+                if cur_br <= 0:
+                    continue
+                red_b = min(cur_br, excess_b)
+                self.db.execute(
+                    "UPDATE stock_batches SET branch_remaining = branch_remaining - ? WHERE id = ?",
+                    (red_b, b['id']),
+                )
+                excess_b -= red_b
 
         batch_sum = sum(max(0, b['remaining_quantity']) for b in batches)
         if batch_sum > total_qty:
@@ -1086,6 +1126,19 @@ class SqlStore:
                 transfer['product_id'], transfer['quantity'], staff_id, new_branch_qty
             )
 
+            if transfer['batch_breakdown_json']:
+                try:
+                    for b_item in json.loads(transfer['batch_breakdown_json']):
+                        bid = int(b_item.get('batch_id') or 0)
+                        bqty = int(b_item.get('qty') or 0)
+                        if bid > 0 and bqty > 0:
+                            self.db.execute(
+                                "UPDATE stock_batches SET branch_remaining = branch_remaining + ? WHERE id = ?",
+                                (bqty, bid),
+                            )
+                except Exception:
+                    pass
+
             self.create_admin_alert(
                 staff_id,
                 f"Staff {staff_name} confirmed receipt of {transfer['quantity']} units of {prod_name} ({inv_num}).",
@@ -1325,6 +1378,128 @@ class SqlStore:
         pending_transfers = self.list_transfers(limit=50, to_location='branch_warehouse', statuses=['pending'])
         categories = self.list_categories()
         return all_products, stock_rows, pending_transfers, categories, total_sold_today
+
+    def get_user_stock_in_hand_data(self, today_str, category_id=None, search='', filter_mode='in_hand'):
+        """Returns Branch Staff Stock-in-Hand rows with remaining qty & per-batch expiry countdowns."""
+        _, stock_rows, _, categories, total_sold_today = self.get_user_dashboard_data(today_str)
+        today = datetime.date.today()
+
+        b_rows = self.db.execute("""
+            SELECT id, product_id, expiry_date, branch_remaining, invoice_number
+            FROM stock_batches
+            WHERE branch_remaining > 0
+            ORDER BY expiry_date ASC, id ASC
+        """).fetchall()
+
+        batches_by_prod = {}
+        for r in b_rows:
+            pid = r['product_id']
+            try:
+                days_left = (datetime.date.fromisoformat(r['expiry_date']) - today).days
+            except ValueError:
+                days_left = 0
+
+            if days_left < 0:
+                time_label = f"Expired {-days_left}d ago"
+                urgency = 'danger'
+            elif days_left == 0:
+                time_label = "Expires today"
+                urgency = 'danger'
+            elif days_left <= 14:
+                time_label = f"{days_left}d left"
+                urgency = 'warning'
+            elif days_left <= 60:
+                time_label = f"{days_left}d left (~{days_left // 30 or 1} mo)"
+                urgency = 'info'
+            else:
+                months = days_left // 30
+                time_label = f"{days_left}d left (~{months} mo)"
+                urgency = 'ok'
+
+            batches_by_prod.setdefault(pid, []).append({
+                'id': r['id'],
+                'expiry_date': r['expiry_date'],
+                'qty': int(r['branch_remaining']),
+                'days_left': days_left,
+                'time_label': time_label,
+                'urgency': urgency,
+            })
+
+        total_in_hand_products = 0
+        total_units_in_hand = 0
+        total_sell_value = 0.0
+        expiring_soon_batches = 0
+        low_stock_count = 0
+
+        enriched_all = []
+        term = (search or '').strip().lower()
+
+        for row in stock_rows:
+            qty_left = max(0, int(row['branch_stock']))
+            p_batches = batches_by_prod.get(row['id'], [])
+            batched_sum = sum(b['qty'] for b in p_batches)
+            # Cap shown batch quantities smoothly if branch stock is lower than raw sum
+            if batched_sum > qty_left and qty_left >= 0:
+                rem_cap = qty_left
+                capped_batches = []
+                for b in p_batches:
+                    if rem_cap <= 0:
+                        break
+                    take = min(b['qty'], rem_cap)
+                    capped_batches.append({**b, 'qty': take})
+                    rem_cap -= take
+                p_batches = capped_batches
+                batched_sum = sum(b['qty'] for b in p_batches)
+
+            unbatched_qty = max(0, qty_left - batched_sum)
+            next_exp = p_batches[0] if p_batches else None
+            has_expiring_soon = any(b['days_left'] <= 14 for b in p_batches)
+            is_low = qty_left <= row['low_stock_threshold']
+
+            if qty_left > 0:
+                total_in_hand_products += 1
+                total_units_in_hand += qty_left
+                total_sell_value += qty_left * float(row['sell_price'] or 0)
+            if is_low:
+                low_stock_count += 1
+            expiring_soon_batches += sum(1 for b in p_batches if b['days_left'] <= 14)
+
+            if category_id and row['category_id'] != category_id:
+                continue
+            if term and term not in row['name'].lower() and term not in row['category_name'].lower():
+                continue
+            if filter_mode == 'in_hand' and qty_left <= 0:
+                continue
+            if filter_mode == 'soon' and not has_expiring_soon:
+                continue
+            if filter_mode == 'low_stock' and not is_low:
+                continue
+
+            enriched_all.append({
+                **row,
+                'batches': p_batches,
+                'unbatched_qty': unbatched_qty,
+                'next_expiry': next_exp['expiry_date'] if next_exp else None,
+                'next_days_left': next_exp['days_left'] if next_exp else 999999,
+                'has_expiring_soon': has_expiring_soon,
+                'is_low_stock': is_low,
+                'line_sell_value': qty_left * float(row['sell_price'] or 0),
+            })
+
+        enriched_all.sort(key=lambda x: (x['next_days_left'], -x['branch_stock'], x['name']))
+
+        return {
+            'items': enriched_all,
+            'categories': categories,
+            'summary': {
+                'products_in_hand': total_in_hand_products,
+                'total_units_in_hand': total_units_in_hand,
+                'total_sold_today': total_sold_today,
+                'expiring_soon_batches': expiring_soon_batches,
+                'low_stock_count': low_stock_count,
+                'total_sell_value': total_sell_value,
+            },
+        }
 
     def get_closed_sheet(self, sheet_id):
         row = self.db.execute(

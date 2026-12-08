@@ -260,6 +260,7 @@ def ensure_schema_updates():
             quantity_added INTEGER NOT NULL,
             remaining_quantity INTEGER NOT NULL,
             main_remaining INTEGER NOT NULL DEFAULT 0,
+            branch_remaining INTEGER NOT NULL DEFAULT 0,
             expiry_date TEXT NOT NULL,
             purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0,
             sell_price DOUBLE PRECISION NOT NULL DEFAULT 0,
@@ -299,6 +300,9 @@ def ensure_schema_updates():
         has_pg_main_rem = conn.execute(
             "SELECT 1 FROM information_schema.columns WHERE table_name = 'stock_batches' AND column_name = 'main_remaining'"
         ).fetchone()
+        has_pg_branch_rem = conn.execute(
+            "SELECT 1 FROM information_schema.columns WHERE table_name = 'stock_batches' AND column_name = 'branch_remaining'"
+        ).fetchone()
         pg_alters = [
             "ALTER TABLE products ADD COLUMN IF NOT EXISTS purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0",
             "ALTER TABLE products ADD COLUMN IF NOT EXISTS sell_price DOUBLE PRECISION NOT NULL DEFAULT 0",
@@ -312,6 +316,7 @@ def ensure_schema_updates():
             "ALTER TABLE stock_batches ADD COLUMN IF NOT EXISTS sell_price DOUBLE PRECISION NOT NULL DEFAULT 0",
             "ALTER TABLE stock_batches ADD COLUMN IF NOT EXISTS invoice_number TEXT",
             "ALTER TABLE stock_batches ADD COLUMN IF NOT EXISTS main_remaining INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE stock_batches ADD COLUMN IF NOT EXISTS branch_remaining INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS notif_type TEXT NOT NULL DEFAULT 'general'",
             "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS product_id INTEGER",
             "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS sheet_id INTEGER",
@@ -321,6 +326,10 @@ def ensure_schema_updates():
         if not has_pg_main_rem:
             conn.execute(
                 "UPDATE stock_batches SET main_remaining = CASE WHEN remaining_quantity > 0 THEN remaining_quantity ELSE 0 END WHERE main_remaining = 0"
+            )
+        if not has_pg_branch_rem:
+            conn.execute(
+                "UPDATE stock_batches SET branch_remaining = CASE WHEN remaining_quantity > main_remaining THEN remaining_quantity - main_remaining ELSE 0 END WHERE branch_remaining = 0"
             )
         conn.commit()
         conn.close()
@@ -332,6 +341,7 @@ def ensure_schema_updates():
         quantity_added INTEGER NOT NULL,
         remaining_quantity INTEGER NOT NULL,
         main_remaining INTEGER NOT NULL DEFAULT 0,
+        branch_remaining INTEGER NOT NULL DEFAULT 0,
         expiry_date TEXT NOT NULL,
         purchase_price REAL NOT NULL DEFAULT 0,
         sell_price REAL NOT NULL DEFAULT 0,
@@ -375,6 +385,7 @@ def ensure_schema_updates():
         return col in cols
 
     had_sqlite_main_rem = _has_col("stock_batches", "main_remaining")
+    had_sqlite_branch_rem = _has_col("stock_batches", "branch_remaining")
     sqlite_alters = [
         ("products", "purchase_price", "REAL NOT NULL DEFAULT 0"),
         ("products", "sell_price", "REAL NOT NULL DEFAULT 0"),
@@ -388,6 +399,7 @@ def ensure_schema_updates():
         ("stock_batches", "sell_price", "REAL NOT NULL DEFAULT 0"),
         ("stock_batches", "invoice_number", "TEXT"),
         ("stock_batches", "main_remaining", "INTEGER NOT NULL DEFAULT 0"),
+        ("stock_batches", "branch_remaining", "INTEGER NOT NULL DEFAULT 0"),
         ("notifications", "notif_type", "TEXT NOT NULL DEFAULT 'general'"),
         ("notifications", "product_id", "INTEGER"),
         ("notifications", "sheet_id", "INTEGER"),
@@ -398,6 +410,10 @@ def ensure_schema_updates():
     if not had_sqlite_main_rem:
         conn.execute(
             "UPDATE stock_batches SET main_remaining = CASE WHEN remaining_quantity > 0 THEN remaining_quantity ELSE 0 END WHERE main_remaining = 0"
+        )
+    if not had_sqlite_branch_rem:
+        conn.execute(
+            "UPDATE stock_batches SET branch_remaining = CASE WHEN remaining_quantity > main_remaining THEN remaining_quantity - main_remaining ELSE 0 END WHERE branch_remaining = 0"
         )
 
     user_sql_row = conn.execute(
@@ -650,6 +666,7 @@ def init_db():
                 quantity_added INTEGER NOT NULL,
                 remaining_quantity INTEGER NOT NULL,
                 main_remaining INTEGER NOT NULL DEFAULT 0,
+                branch_remaining INTEGER NOT NULL DEFAULT 0,
                 expiry_date TEXT NOT NULL,
                 purchase_price DOUBLE PRECISION NOT NULL DEFAULT 0,
                 sell_price DOUBLE PRECISION NOT NULL DEFAULT 0,
@@ -817,6 +834,7 @@ def init_db():
             quantity_added INTEGER NOT NULL,
             remaining_quantity INTEGER NOT NULL,
             main_remaining INTEGER NOT NULL DEFAULT 0,
+            branch_remaining INTEGER NOT NULL DEFAULT 0,
             expiry_date TEXT NOT NULL,
             purchase_price REAL NOT NULL DEFAULT 0,
             sell_price REAL NOT NULL DEFAULT 0,

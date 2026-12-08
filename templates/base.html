@@ -67,6 +67,9 @@
                         <a class="nav-link {% if request.endpoint == 'user_dashboard' %}active{% endif %}" href="{{ url_for('user_dashboard') }}">Branch &amp; Sales</a>
                     </li>
                     <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint == 'user_stock_in_hand' %}active{% endif %}" href="{{ url_for('user_stock_in_hand') }}">Stock in Hand</a>
+                    </li>
+                    <li class="nav-item">
                         <a class="nav-link {% if request.endpoint == 'receive_stock' %}active{% endif %}" href="{{ url_for('receive_stock') }}">
                             Receive Stock<span id="nav-receive-badge" class="nav-notif-dot {% if not session.pending_receive_count %}d-none{% endif %}">{{ session.pending_receive_count or 0 }}</span>
                         </a>

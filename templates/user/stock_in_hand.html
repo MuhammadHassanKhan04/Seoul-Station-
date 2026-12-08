@@ -1,0 +1,175 @@
+{% extends "base.html" %}
+
+{% block title %}Stock in Hand{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="page-title">Branch Stock in Hand &amp; Expiry</h1>
+        <p class="page-subtitle">Live products at your branch, exact remaining units, today's movement, and when each batch expires.</p>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        <a href="{{ url_for('export_stock_pdf', category=selected_category) }}" class="btn btn-outline-secondary">Download Stock PDF</a>
+        <a href="{{ url_for('user_dashboard') }}" class="btn btn-primary">Daily Sales Sheet</a>
+    </div>
+</div>
+
+<!-- KPI Summary -->
+<div class="row g-3 mb-4">
+    <div class="col-6 col-md-3">
+        <div class="card kpi-card">
+            <div class="kpi-label">Products in Hand</div>
+            <div class="kpi-value">{{ summary.products_in_hand }}</div>
+            <div class="kpi-meta">Available items at branch</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card kpi-card">
+            <div class="kpi-label">Total Units Left</div>
+            <div class="kpi-value">{{ summary.total_units_in_hand }}</div>
+            <div class="kpi-meta">Sold today: {{ summary.total_sold_today }} pcs</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card kpi-card">
+            <div class="kpi-label">Expiring &le; 14 Days</div>
+            <div class="kpi-value {% if summary.expiring_soon_batches %}text-danger{% endif %}">{{ summary.expiring_soon_batches }}</div>
+            <div class="kpi-meta">Branch batches near expiry</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card kpi-card">
+            <div class="kpi-label">Low Stock Items</div>
+            <div class="kpi-value {% if summary.low_stock_count %}text-warning{% endif %}">{{ summary.low_stock_count }}</div>
+            <div class="kpi-meta">Need restock request</div>
+        </div>
+    </div>
+</div>
+
+<!-- Filters -->
+<div class="card mb-4">
+    <div class="card-body py-2 px-3">
+        <form method="GET" action="{{ url_for('user_stock_in_hand') }}" class="row g-2 align-items-center">
+            <div class="col-lg-6">
+                <ul class="nav filter-pills mb-0">
+                    <li class="nav-item">
+                        <a class="nav-link {% if filter_mode == 'in_hand' %}active{% endif %}"
+                           href="{{ url_for('user_stock_in_hand', filter='in_hand', category=selected_category, search=search) }}">In Hand Only</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if filter_mode == 'soon' %}active{% endif %}"
+                           href="{{ url_for('user_stock_in_hand', filter='soon', category=selected_category, search=search) }}">Expiring Soon</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if filter_mode == 'low_stock' %}active{% endif %}"
+                           href="{{ url_for('user_stock_in_hand', filter='low_stock', category=selected_category, search=search) }}">Low Stock</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if filter_mode == 'all' %}active{% endif %}"
+                           href="{{ url_for('user_stock_in_hand', filter='all', category=selected_category, search=search) }}">All Products</a>
+                    </li>
+                </ul>
+            </div>
+            <div class="col-md-3">
+                <select name="category" class="form-select form-select-sm" onchange="this.form.submit()">
+                    <option value="">All Categories</option>
+                    {% for c in categories %}
+                    <option value="{{ c.id }}" {% if selected_category == c.id %}selected{% endif %}>{{ c.name }}</option>
+                    {% endfor %}
+                </select>
+                <input type="hidden" name="filter" value="{{ filter_mode }}">
+            </div>
+            <div class="col-md-3 d-flex gap-1">
+                <input type="text" name="search" class="form-control form-control-sm" value="{{ search }}" placeholder="Search product...">
+                <button type="submit" class="btn btn-sm btn-outline-secondary">Filter</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Stock in Hand Table -->
+<div class="card">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span>Branch Stock &amp; Expiry Details</span>
+        <span class="pill pill-neutral">{{ items|length }} product(s)</span>
+    </div>
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0">
+                <thead>
+                    <tr>
+                        <th>#</th>
+                        <th>Product</th>
+                        <th>Today (Open / Rcvd / Sold)</th>
+                        <th class="text-end">Stock Left (In Hand)</th>
+                        <th class="text-end">Sell / pc</th>
+                        <th class="text-end">Total Sell Value</th>
+                        <th>Expiry Schedule (When It Expires)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for it in items %}
+                    <tr class="{% if it.has_expiring_soon %}table-warning bg-opacity-10{% elif it.is_low_stock %}low-stock-row{% endif %}">
+                        <td class="text-muted tabular-nums">{{ loop.index }}</td>
+                        <td>
+                            <div class="fw-semibold text-dark">{{ it.name }}</div>
+                            <span class="pill pill-neutral">{{ it.category_name }}</span>
+                        </td>
+                        <td class="small tabular-nums text-muted">
+                            Open: <strong class="text-dark">{{ it.opening }}</strong>
+                            &middot; +Rcvd: <strong class="text-primary">{{ it.received_today }}</strong>
+                            &middot; -Sold: <strong class="text-danger">{{ it.sold_today }}</strong>
+                        </td>
+                        <td class="text-end tabular-nums">
+                            {% if it.branch_stock <= 0 %}
+                            <span class="pill pill-danger">0 left</span>
+                            {% elif it.is_low_stock %}
+                            <span class="pill pill-warning">{{ it.branch_stock }} left (Low)</span>
+                            {% else %}
+                            <span class="pill pill-blue">{{ it.branch_stock }} pcs</span>
+                            {% endif %}
+                        </td>
+                        <td class="text-end tabular-nums text-muted">{{ "%.2f"|format(it.sell_price or 0) }}</td>
+                        <td class="text-end tabular-nums fw-semibold">{{ "%.2f"|format(it.line_sell_value) }}</td>
+                        <td>
+                            {% if it.batches %}
+                            <div class="d-flex flex-column gap-1">
+                                {% for b in it.batches %}
+                                <div class="d-flex flex-wrap align-items-center gap-2 small">
+                                    <span class="fw-semibold tabular-nums">{{ b.expiry_date }}</span>
+                                    <span class="pill pill-neutral">{{ b.qty }} pcs</span>
+                                    {% if b.urgency == 'danger' %}
+                                    <span class="pill pill-danger">{{ b.time_label }}</span>
+                                    {% elif b.urgency == 'warning' %}
+                                    <span class="pill pill-warning">{{ b.time_label }}</span>
+                                    {% elif b.urgency == 'info' %}
+                                    <span class="pill pill-blue">{{ b.time_label }}</span>
+                                    {% else %}
+                                    <span class="pill pill-success">{{ b.time_label }}</span>
+                                    {% endif %}
+                                </div>
+                                {% endfor %}
+                                {% if it.unbatched_qty > 0 %}
+                                <div class="small text-muted">+ {{ it.unbatched_qty }} pcs (earlier stock without batch expiry)</div>
+                                {% endif %}
+                            </div>
+                            {% elif it.branch_stock > 0 %}
+                            <span class="small text-muted">{{ it.branch_stock }} pcs (no batch expiry recorded)</span>
+                            {% else %}
+                            <span class="small text-muted">-</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="7" class="text-center py-4 text-muted">
+                            No products match this filter. Try switching to <strong>All Products</strong> or receive stock from Main Warehouse.
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}
